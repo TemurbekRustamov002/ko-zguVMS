@@ -1,0 +1,18 @@
+# Ko'zgu VMS — go2rtc boshlang'ich konfiguratsiyasi (RTSP -> WebRTC / HLS / MSE)
+# Ilovadagi "Sozlamalar -> RTSP / NVR" bo'limidan o'zingizning kameralaringiz bilan
+# tayyor go2rtc.yaml faylini yuklab olib, shu fayl o'rniga qo'yishingiz mumkin.
+
+api:
+  listen: "127.0.0.1:1984"
+  origin: "*"
+
+rtsp:
+  listen: "127.0.0.1:8554"
+
+webrtc:
+  listen: ":8555"
+
+streams:
+  # Namuna (o'z NVR/kamera IP va parolingizni yozing):
+  # cam_01: "rtsp://admin:PAROL@10.143.33.50:554/Streaming/Channels/101"
+  # cam_02: "rtsp://admin:PAROL@10.144.33.21:554/cam/realmonitor?channel=1&subtype=0"

@@ -1,0 +1,6 @@
+{
+  "name": "Ko'zgu VMS",
+  "description": "Bir nechta tarmoqdan kelgan kameralarni bitta oynada kuzatish, arxivdan ortga qaytarib ko'rish va PTZ hamda hodisalarni boshqarish tizimi.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

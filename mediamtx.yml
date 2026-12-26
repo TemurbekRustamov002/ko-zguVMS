@@ -1,0 +1,17 @@
+# Ko'zgu VMS — MediaMTX boshlang'ich konfiguratsiyasi (RTSP -> WebRTC / HLS)
+# Ilovadagi "Sozlamalar -> RTSP / NVR" bo'limidan tayyor faylni yuklab oling.
+
+api: yes
+apiAddress: 127.0.0.1:9997
+
+hls: yes
+hlsAddress: 127.0.0.1:8888
+
+webrtc: yes
+webrtcAddress: 127.0.0.1:8889
+
+paths:
+  # Namuna:
+  # cam_01:
+  #   source: "rtsp://admin:PAROL@10.143.33.50:554/Streaming/Channels/101"
+  #   sourceOnDemand: yes

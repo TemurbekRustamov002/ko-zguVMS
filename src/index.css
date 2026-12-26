@@ -1,0 +1,77 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background-color: #0a0d12;
+    color: #e6ecf5;
+    font-family: var(--font-sans);
+    letter-spacing: 0.005em;
+  }
+
+  /* Subtle dark operator scrollbars */
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #0d1118;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #283241;
+    border-radius: 4px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #39485d;
+  }
+}
+
+/* Range input clean styling */
+input[type="range"].vms-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: #232c3b;
+  height: 4px;
+  border-radius: 9999px;
+  outline: none;
+}
+input[type="range"].vms-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #3b82f6;
+  border: 2px solid #0f141c;
+  cursor: pointer;
+  transition: transform 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+}
+input[type="range"].vms-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+input[type="range"].vms-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #3b82f6;
+  border: 2px solid #0f141c;
+  cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

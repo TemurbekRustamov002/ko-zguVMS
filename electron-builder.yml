@@ -1,0 +1,34 @@
+appId: uz.kozgu.vms
+productName: Kozgu VMS
+copyright: Copyright © 2026 Ko'zgu VMS
+directories:
+  output: release
+files:
+  - electron/**/*
+  - package.json
+extraResources:
+  - from: dist
+    to: dist
+  - from: dist-server
+    to: dist-server
+  - from: go2rtc.yaml
+    to: go2rtc.yaml
+  - from: mediamtx.yml
+    to: mediamtx.yml
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  artifactName: "${productName}-${version}-${arch}.${ext}"
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: "Ko'zgu VMS"
+portable:
+  artifactName: "${productName}-Portable-${version}-${arch}.exe"
