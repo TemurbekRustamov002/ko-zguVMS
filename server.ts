@@ -1009,12 +1009,16 @@ async function startServer() {
   }
 
   const host = process.env.KOZGU_BIND_HOST || '0.0.0.0';
-  app.listen(PORT, host, () => {
+  const httpServer = app.listen(PORT, host, () => {
     console.log(`Ko'zgu VMS server running on http://${host}:${PORT}`);
   });
+  (globalThis as Record<string, unknown>).__kozguHttpServer = httpServer;
 }
 
 startServer().catch((err) => {
   console.error('Failed to start server:', err);
-  process.exit(1);
+  (globalThis as Record<string, unknown>).__kozguServerError = err;
+  if (process.env.KOZGU_EMBEDDED !== '1') {
+    process.exit(1);
+  }
 });
