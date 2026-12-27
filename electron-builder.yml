@@ -1,5 +1,7 @@
 appId: uz.kozgu.vms
 productName: Kozgu VMS
+extraMetadata:
+  main: electron/main.cjs
 copyright: Copyright © 2026 Ko'zgu VMS
 directories:
   output: release
