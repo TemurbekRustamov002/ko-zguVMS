@@ -4,10 +4,12 @@ on:
   workflow_dispatch:
   push:
     paths:
+      - 'electron/**'
       - 'electron-builder.yml'
       - '.github/workflows/build-windows.yml'
       - 'package.json'
       - 'src/**'
+      - 'server/**'
       - 'server.ts'
       - 'vite.config.ts'
       - 'go2rtc.yaml'

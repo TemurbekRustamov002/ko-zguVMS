@@ -15,7 +15,7 @@ if %ERRORLEVEL% NEQ 0 (
 )
 
 echo [1/4] Asosiy kutubxonalar o'rnatilmoqda...
-call npm install
+call npm install --legacy-peer-deps --no-audit --no-fund
 if %ERRORLEVEL% NEQ 0 goto :error
 
 echo [2/4] Frontend va Server yig'ilmoqda (dist + dist-server)...
@@ -24,7 +24,7 @@ if %ERRORLEVEL% NEQ 0 goto :error
 
 echo [3/4] Electron va electron-builder tekshirilmoqda...
 if not exist "node_modules\electron" (
-  call npm install --no-save electron electron-builder
+  call npm install --no-save --legacy-peer-deps --no-audit --no-fund electron electron-builder
   if %ERRORLEVEL% NEQ 0 goto :error
 )
 
