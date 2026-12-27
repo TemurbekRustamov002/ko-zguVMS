@@ -7,7 +7,6 @@ on:
       - 'electron-builder.yml'
       - '.github/workflows/build-windows.yml'
       - 'package.json'
-      - 'electron/**'
       - 'src/**'
       - 'server.ts'
       - 'vite.config.ts'
@@ -24,25 +23,19 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
-
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-
       - name: Install project dependencies
-        run: npm install --no-audit --no-fund
-
+        run: npm install --legacy-peer-deps --no-audit --no-fund
       - name: Install Electron packaging tools
-        run: npm install --no-save --no-audit --no-fund electron electron-builder
-
+        run: npm install --no-save --legacy-peer-deps --no-audit --no-fund electron electron-builder
       - name: Build frontend and backend
         run: npm run build
-
       - name: Package Windows installer and portable app
         run: npx electron-builder --config electron-builder.yml --win nsis portable
-
       - name: Upload EXE files
         uses: actions/upload-artifact@v4
         with:
