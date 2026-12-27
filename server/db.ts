@@ -47,6 +47,56 @@ export interface StoredStatePayload {
   settings?: Record<string, unknown>;
 }
 
+export type AiModelId =
+  | 'gemini-3.5-flash-lite'
+  | 'gemini-helium'
+  | 'gemini-4-hydrogen'
+  | 'gemini-4-neon';
+
+export type AiThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
+
+export interface AiApiKeyRecord {
+  id: string;
+  label: string;
+  apiKey: string; // Stored strictly server-side in gitignored DB, never returned raw to UI
+  enabled: boolean;
+  priority: number;
+  status: 'active' | 'rate_limited' | 'error' | 'untested';
+  cooldownUntil?: string;
+  lastError?: string;
+  lastUsedAt?: string;
+  dailyCount: number;
+  dailyDate: string;
+  minuteCount: number;
+  minuteStamp: string;
+  totalRequests: number;
+  createdAt: string;
+}
+
+export interface AiRequestLog {
+  id: string;
+  at: string;
+  action: 'frame_search' | 'health_test';
+  model: AiModelId;
+  keyLabel: string;
+  framesCount: number;
+  latencyMs: number;
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+}
+
+export interface AiSettingsConfig {
+  model: AiModelId;
+  thinkingLevel: AiThinkingLevel;
+  dailyLimit: number;
+  minuteLimit: number;
+  maxFramesPerSearch: number;
+  autoFailover: boolean;
+  keys: AiApiKeyRecord[];
+  logs: AiRequestLog[];
+}
+
 export interface DatabaseSchema {
   version: 1;
   updatedAt: string;
@@ -55,6 +105,7 @@ export interface DatabaseSchema {
   auditLogs: AuditLogEntry[];
   streamGatewayUrl: string;
   state: StoredStatePayload | null;
+  aiConfig?: AiSettingsConfig;
 }
 
 const DEFAULT_DB: DatabaseSchema = {
@@ -104,6 +155,7 @@ export function readDb(): DatabaseSchema {
             ? parsed.streamGatewayUrl.trim()
             : DEFAULT_STREAM_GATEWAY_URL,
         state: parsed.state ?? null,
+        aiConfig: parsed.aiConfig,
       };
       return cache;
     }

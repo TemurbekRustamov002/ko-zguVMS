@@ -9,7 +9,7 @@ export type AppTab =
 
 export type GridLayout = '1x1' | '2x2' | '3x3' | '1+5';
 
-export type StreamSourceType = 'simulated' | 'webcam' | 'video' | 'mjpeg';
+export type StreamSourceType = 'simulated' | 'webcam' | 'video' | 'mjpeg' | 'rtsp';
 
 export type CameraStatus = 'online' | 'offline' | 'connecting';
 
@@ -101,6 +101,25 @@ export interface MotionZone {
   h: number; // 0..1
 }
 
+export type DeviceVendor = 'auto' | 'hikvision' | 'dahua' | 'onvif' | 'generic';
+
+export interface CameraDeviceNetworkConfig {
+  dhcp: boolean;
+  subnetMask: string;
+  gateway: string;
+  primaryDns: string;
+  secondaryDns: string;
+}
+
+export interface CameraDeviceInfo {
+  manufacturer?: string;
+  model?: string;
+  serial?: string;
+  firmware?: string;
+  mac?: string;
+  lastSyncedAt?: string;
+}
+
 export interface CameraDevice {
   id: string;
   code: string;
@@ -110,6 +129,17 @@ export interface CameraDevice {
   sourceType: StreamSourceType;
   streamUrl: string;
   rtspUrl?: string;
+  subRtspUrl?: string;
+  vendor?: DeviceVendor;
+  codec?: 'H.264' | 'H.265';
+  httpPort?: number;
+  onvifPort?: number;
+  sdkPort?: number;
+  deviceNetwork?: CameraDeviceNetworkConfig;
+  ntpServer?: string;
+  timezone?: string;
+  osdText?: string;
+  deviceInfo?: CameraDeviceInfo;
   defaultCrop?: {
     zoom: number;
     pan: number;
@@ -252,4 +282,137 @@ export interface BackupFileInfo {
   folder: string;
   sizeBytes: number;
   modifiedAt: string;
+}
+
+export type AiModelId =
+  | 'gemini-3.5-flash-lite'
+  | 'gemini-helium'
+  | 'gemini-4-hydrogen'
+  | 'gemini-4-neon';
+
+export type AiThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
+
+export interface AiModelOption {
+  id: AiModelId;
+  label: string;
+  description: string;
+  tier: 'free-ready' | 'paid';
+}
+
+export interface AiKeyInfo {
+  id: string;
+  label: string;
+  maskedKey: string;
+  source: 'env' | 'manual';
+  enabled: boolean;
+  priority: number;
+  status: 'active' | 'rate_limited' | 'error' | 'untested';
+  cooldownUntil?: string;
+  lastError?: string;
+  lastUsedAt?: string;
+  dailyCount: number;
+  minuteCount: number;
+  totalRequests: number;
+}
+
+export interface AiRequestLog {
+  id: string;
+  at: string;
+  action: 'frame_search' | 'health_test';
+  model: AiModelId;
+  keyLabel: string;
+  framesCount: number;
+  latencyMs: number;
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+}
+
+export interface AiStatusResponse {
+  overallStatus: 'ready' | 'rate_limited' | 'error' | 'no_key';
+  overallMessage: string;
+  model: AiModelId;
+  thinkingLevel: AiThinkingLevel;
+  availableModels: AiModelOption[];
+  limits: {
+    dailyLimit: number;
+    minuteLimit: number;
+    maxFramesPerSearch: number;
+    autoFailover: boolean;
+  };
+  usage: {
+    dailyUsed: number;
+    minuteUsed: number;
+    totalErrorsToday: number;
+    avgLatencyMs: number;
+    remainingDaily: number;
+    remainingMinute: number;
+  };
+  keys: AiKeyInfo[];
+  recentLogs: AiRequestLog[];
+}
+
+export interface DeviceTargetPayload {
+  host: string;
+  httpPort?: number;
+  onvifPort?: number;
+  vendor?: DeviceVendor;
+  username?: string;
+  password?: string;
+}
+
+export interface DeviceNetworkConfig {
+  dhcp: boolean;
+  ipAddress: string;
+  subnetMask: string;
+  gateway: string;
+  primaryDns: string;
+  secondaryDns: string;
+}
+
+export interface DeviceInfoResponse {
+  ok: boolean;
+  vendor: DeviceVendor;
+  latencyMs: number;
+  manufacturer?: string;
+  model?: string;
+  serial?: string;
+  firmware?: string;
+  mac?: string;
+  message: string;
+  error?: string;
+}
+
+export interface DeviceNetworkReadResponse {
+  ok: boolean;
+  vendor: DeviceVendor;
+  latencyMs: number;
+  network?: DeviceNetworkConfig;
+  message: string;
+  error?: string;
+}
+
+export interface DeviceActionResponse {
+  ok: boolean;
+  vendor: DeviceVendor;
+  latencyMs: number;
+  message: string;
+  error?: string;
+}
+
+export interface BulkProbeTarget {
+  id: string;
+  label: string;
+  host: string;
+  ports?: number[];
+}
+
+export interface BulkProbeResultItem {
+  id: string;
+  label: string;
+  host: string;
+  reachable: boolean;
+  latencyMs: number;
+  openPorts: number[];
+  error?: string;
 }

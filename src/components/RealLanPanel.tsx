@@ -20,7 +20,9 @@ interface RealLanPanelProps {
 
 export function RealLanPanel({ onAddDiscoveredCamera, onNotify }: RealLanPanelProps) {
   const [interfaces, setInterfaces] = useState<LocalNetworkInterface[]>([]);
+  const [hasPrivateLan, setHasPrivateLan] = useState<boolean | null>(null);
   const [loadingIfaces, setLoadingIfaces] = useState(false);
+  const [gwReachable, setGwReachable] = useState<boolean | null>(null);
   const [cidr, setCidr] = useState('10.143.33.0/24');
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState<{
@@ -40,8 +42,17 @@ export function RealLanPanel({ onAddDiscoveredCamera, onNotify }: RealLanPanelPr
   const loadInterfaces = async () => {
     setLoadingIfaces(true);
     try {
-      const res = await api.getNetworkInterfaces();
+      const [res, gw] = await Promise.all([
+        api.getNetworkInterfaces(),
+        api.checkGatewayStatus().catch(() => null),
+      ]);
       setInterfaces(res.interfaces);
+      const priv =
+        typeof res.hasPrivateLan === 'boolean'
+          ? res.hasPrivateLan
+          : res.interfaces.some((i) => !i.internal && i.isPrivate);
+      setHasPrivateLan(priv);
+      setGwReachable(Boolean(gw && gw.reachable && !gw.error));
       const firstPriv = res.interfaces.find((i) => i.isPrivate && i.suggestedSubnet);
       if (firstPriv?.suggestedSubnet) {
         setCidr(firstPriv.suggestedSubnet);
@@ -142,6 +153,45 @@ export function RealLanPanel({ onAddDiscoveredCamera, onNotify }: RealLanPanelPr
         </div>
       </div>
 
+      {hasPrivateLan === false && (
+        <div className="p-3.5 rounded-md bg-amber-500/10 border border-amber-500/35 flex items-start gap-2.5 text-xs">
+          <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <div className="font-medium text-amber-200">
+              Bulutli ko‘rinish aniqlandi — lokal tarmoqqa ulanib bo‘lmaydi
+            </div>
+            <p className="text-[#CBD5E1] leading-relaxed">
+              Hozir server lokal kompyuteringizda emas, tashqi bulut muhitida ishlayapti, shuning
+              uchun <span className="font-mono text-white">10.143.33.x</span> yoki{' '}
+              <span className="font-mono text-white">10.144.33.x</span> kameralarini bu yerdan
+              skanerlab bo‘lmaydi. Real kameralar bilan ishlash uchun loyihani o‘z Windows
+              kompyuteringizga yuklab olib, <span className="font-mono text-white">start-with-gateway.bat</span>{' '}
+              yoki <span className="font-mono text-white">build-exe.bat</span> orqali lokal ishga
+              tushiring.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {gwReachable !== null && (
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <span
+            className={`inline-flex items-center gap-1.5 font-mono ${
+              gwReachable ? 'text-[#86EFAC]' : 'text-[#FCD34D]'
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                gwReachable ? 'bg-[#22C55E]' : 'bg-[#F59E0B]'
+              }`}
+            />
+            {gwReachable
+              ? 'go2rtc RTSP shlyuzi faol — real kameralar jonli ko‘rsatishga tayyor'
+              : 'go2rtc RTSP shlyuzi ishlamayapti (jonli RTSP video uchun start-with-gateway.bat ni ishga tushiring)'}
+          </span>
+        </div>
+      )}
+
       {/* Real OS Interfaces */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
         {interfaces.length === 0 ? (
@@ -195,7 +245,7 @@ export function RealLanPanel({ onAddDiscoveredCamera, onNotify }: RealLanPanelPr
               type="text"
               value={cidr}
               onChange={(e) => setCidr(e.target.value)}
-              placeholder="Masalan: 10.143.33.0/24"
+              placeholder="10.143.33.0/24 | 10.144.33.1-50 | 10.144.33.10"
               className="flex-1 min-w-[160px] h-9 px-3 text-xs font-mono rounded-md bg-[#141B26] border border-[#222C3C] text-white focus:outline-none focus:border-[#3B82F6]"
             />
             <button

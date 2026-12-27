@@ -64,37 +64,14 @@ export function loadInitialState(): {
   settings: SystemSettings;
 } {
   const rawNetworks = safeRead<NetworkGroup[]>(KEYS.networks, INITIAL_NETWORKS);
-  const validNetworks = Array.isArray(rawNetworks) && rawNetworks.length > 0
-    ? rawNetworks
-    : INITIAL_NETWORKS;
-  const networks = validNetworks.map((net) => {
-    const seed = INITIAL_NETWORKS.find((n) => n.id === net.id);
-    const merged = {
-      ...(seed ?? {}),
-      ...net,
-      latencyHistory:
-        Array.isArray(net.latencyHistory) && net.latencyHistory.length > 0
-          ? net.latencyHistory
-          : seed?.latencyHistory ?? [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    } as NetworkGroup;
-    if (
-      (merged.id === 'net-datacenter' || merged.id === 'net-branch-fergana') &&
-      merged.isProtected &&
-      merged.demoHint
-    ) {
-      return {
-        ...merged,
-        connectionStatus: 'connected' as const,
-        encryption: 'Ochiq (Parolsiz)' as const,
-        isProtected: false,
-        authUsername: '',
-        authPassHash: '',
-        isUnlocked: true,
-        demoHint: undefined,
-      };
-    }
-    return merged;
-  });
+  const validNetworks = Array.isArray(rawNetworks) ? rawNetworks : INITIAL_NETWORKS;
+  const networks = validNetworks.map((net) => ({
+    ...net,
+    latencyHistory:
+      Array.isArray(net.latencyHistory) && net.latencyHistory.length > 0
+        ? net.latencyHistory
+        : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  }));
 
   const rawCameras = safeRead<CameraDevice[]>(KEYS.cameras, INITIAL_CAMERAS);
   const cameras = Array.isArray(rawCameras) ? rawCameras : INITIAL_CAMERAS;
@@ -172,7 +149,6 @@ export function validateAndParseBackupJson(rawText: string): {
     }
     if (
       !Array.isArray(parsed.networks) ||
-      parsed.networks.length === 0 ||
       !Array.isArray(parsed.cameras) ||
       !Array.isArray(parsed.events) ||
       !Array.isArray(parsed.savedViews)

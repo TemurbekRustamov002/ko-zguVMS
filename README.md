@@ -3,12 +3,13 @@
 Bir nechta tarmoq kameralarini yagona oynada kuzatish, arxivni qayta ko‘rish, AI yordamida kadr qidirish va rangli Excel nazorat hisobotini yuklab olish tizimi.
 
 ## Asosiy imkoniyatlar
-- **Jonli kuzatuv**: `1×1`, `2×2`, `3×3`, `1+5` kamera panjaralari, PTZ boshqaruv, tezkor ortga qaytarish
-- **Arxiv va AI qidiruv**: 24 soatlik vaqt chizig‘i va Gemini asosida matnli kadr qidiruvi
+- **Jonli kuzatuv**: `1×1`, `2×2`, `3×3`, `1+5` kamera panjaralari, PTZ boshqaruv, real RTSP oqimlar (`go2rtc` orqali MP4/MJPEG)
+- **Arxiv va AI qidiruv**: 24 soatlik vaqt chizig‘i, yuklangan fayllar hamda real RTSP kameralardan kadr olib Gemini asosida qidirish
+- **AI boshqaruv markazi**: Interfeys orqali bir nechta Gemini API kalitini ulash, avtomatik zaxira almashish (failover), model, kunlik/daqiqalik limitlar, jonli test va so‘rovlar jurnali
 - **Hodisalar jurnali**: Filtrlash, tasdiqlash va CSV eksport
-- **Real LAN va NVR tekshiruvi**: Lokal tarmoq kartalarini aniqlash, RFC1918 TCP port skaneri, `go2rtc.yaml` / `mediamtx.yml` tayyor konfiguratsiyalarini yuklab olish
+- **Real LAN va NVR tekshiruvi**: Lokal tarmoq kartalarini aniqlash, RFC1918 TCP port skaneri, avtomatik `go2rtc.yaml` sinxronizatsiyasi va `mediamtx.yml` eksporti
 - **Rangli Excel hisobot**: Kameralar holati va tarmoqlar xulosasi bilan `.xlsx` eksport
-- **Ochiq rejim (standart)**: Login va parolsiz darhol ochiladi; xohlasangiz `.env` da `KOZGU_REQUIRE_AUTH=true` orqali login/RBAC himoyasini yoqishingiz mumkin
+- **To‘liq ochiq manba (MIT)**: Login va parolsiz darhol ochiladi; xohlasangiz `.env` da `KOZGU_REQUIRE_AUTH=true` orqali login/RBAC himoyasini yoqishingiz mumkin
 - **Windows `.exe` va USB Portable**: Desktop va flesh-xotiradan ishlatish uchun tayyor `electron/` sozlamalari
 
 ## Talablar

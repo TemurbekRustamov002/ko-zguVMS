@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { GoogleGenAI } from '@google/genai';
+import { Readable } from 'node:stream';
 import {
   AUTH_REQUIRED,
   OPEN_USER,
@@ -18,6 +18,14 @@ import {
   verifySessionToken,
   type AuthedRequest,
 } from './server/auth.js';
+import {
+  addAiApiKey,
+  deleteAiApiKey,
+  getPublicAiStatus,
+  patchAiApiKey,
+  runWithAiFailover,
+  updateAiSettings,
+} from './server/aiManager.js';
 import { BACKUP_DIR, DATA_DIR, PORT, IS_PROD, ensureDir } from './server/config.js';
 import {
   appendAudit,
@@ -30,23 +38,33 @@ import {
 } from './server/db.js';
 import {
   getLocalInterfaces,
+  hasPrivateLanInterface,
   isPrivateRfc1918Ipv4,
   probeTcpPort,
   scanPrivateSubnet,
 } from './server/networkTools.js';
 import {
+  applyDeviceNetwork,
+  readDeviceInfo,
+  readDeviceNetwork,
+  rebootDevice,
+  runBulkProbe,
+  syncDeviceTime,
+  type BulkProbeTarget,
+  type DeviceNetworkConfig,
+  type DeviceTarget,
+} from './server/deviceControl.js';
+import {
   checkGatewayStatus,
   generateGo2RtcYaml,
   generateMediaMtxYaml,
   isAllowedGatewayUrl,
+  isAllowedRtspUrl,
+  registerStreamWithGateway,
+  safeStreamKey,
   testNvrEndpoint,
   type CameraStreamSpec,
 } from './server/streams.js';
-
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
 
 interface IncomingFrame {
   id: string;
@@ -309,7 +327,7 @@ app.get('/api/system/info', requireAuth, (_req, res) => {
     streamGatewayUrl: db.streamGatewayUrl,
     dbUserCount: db.users.length,
     lastBackupAt: db.lastBackupAt ?? null,
-    aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    aiConfigured: getPublicAiStatus().keys.some((k) => k.enabled),
     auditLogs: db.auditLogs.slice(0, 30),
   });
 });
@@ -396,7 +414,11 @@ app.post('/api/backup/critical', requireAuth, requireAdmin, (req: AuthedRequest,
 
 // ================= REAL LAN INTERFACES, PROBE & SCANNER =================
 app.get('/api/network/interfaces', requireAuth, (_req, res) => {
-  res.json({ interfaces: getLocalInterfaces() });
+  const interfaces = getLocalInterfaces();
+  res.json({
+    interfaces,
+    hasPrivateLan: hasPrivateLanInterface(interfaces),
+  });
 });
 
 app.post('/api/network/probe', requireAuth, scanLimiter, async (req, res) => {
@@ -484,6 +506,101 @@ app.get('/api/streams/config', requireAuth, (req, res) => {
   res.send(yaml);
 });
 
+app.post('/api/streams/register', requireAuth, async (req, res) => {
+  const body = req.body as { streamKey?: unknown; rtspUrl?: unknown };
+  const rawKey = typeof body?.streamKey === 'string' ? body.streamKey.trim() : '';
+  const rawRtsp = typeof body?.rtspUrl === 'string' ? body.rtspUrl.trim() : '';
+  if (!rawKey || !rawRtsp) {
+    res.status(400).json({ ok: false, error: 'Kamera kodi va RTSP manzilini kiriting.' });
+    return;
+  }
+
+  const db = readDb();
+  const result = await registerStreamWithGateway(db.streamGatewayUrl, rawKey, rawRtsp);
+  res.status(result.ok ? 200 : result.gatewayOffline ? 503 : 400).json(result);
+});
+
+// Proxies live stream from local go2rtc gateway (avoids CORS / mixed-content issues)
+app.get('/api/streams/live/:streamKey', requireAuth, async (req, res) => {
+  const key = safeStreamKey(String(req.params.streamKey ?? ''), 'cam');
+  const mode =
+    req.query.mode === 'mp4'
+      ? 'mp4'
+      : req.query.mode === 'snapshot'
+      ? 'snapshot'
+      : 'mjpeg';
+  const db = readDb();
+  const base = db.streamGatewayUrl.replace(/\/+$/, '');
+  if (!isAllowedGatewayUrl(base)) {
+    res.status(400).json({ error: 'Shlyuz manzili noto‘g‘ri.' });
+    return;
+  }
+
+  // Optional auto-registration when rtsp query param is passed (private RFC1918 only)
+  const rawRtsp = typeof req.query.rtsp === 'string' ? req.query.rtsp.trim() : '';
+  if (rawRtsp) {
+    const rtspCheck = isAllowedRtspUrl(rawRtsp);
+    if (!rtspCheck.ok) {
+      res.status(400).json({ error: rtspCheck.error });
+      return;
+    }
+    const reg = await registerStreamWithGateway(base, key, rtspCheck.url);
+    if (!reg.ok) {
+      res.status(reg.gatewayOffline ? 503 : 400).json({ error: reg.error });
+      return;
+    }
+  }
+
+  const upstreamPath =
+    mode === 'mp4'
+      ? `/api/stream.mp4?src=${encodeURIComponent(key)}`
+      : mode === 'snapshot'
+      ? `/api/frame.jpeg?src=${encodeURIComponent(key)}`
+      : `/api/stream.mjpeg?src=${encodeURIComponent(key)}`;
+
+  const ctrl = new AbortController();
+  const closeUpstream = () => ctrl.abort();
+  req.on('close', closeUpstream);
+
+  try {
+    const upstream = await fetch(`${base}${upstreamPath}`, {
+      signal: ctrl.signal,
+    });
+    if (!upstream.ok || !upstream.body) {
+      res.status(502).json({
+        error: `go2rtc oqimi ochilmadi (HTTP ${upstream.status}).`,
+      });
+      return;
+    }
+    const contentType =
+      upstream.headers.get('content-type') ||
+      (mode === 'mp4'
+        ? 'video/mp4'
+        : mode === 'snapshot'
+        ? 'image/jpeg'
+        : 'multipart/x-mixed-replace; boundary=frame');
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'no-store');
+    const nodeStream = Readable.fromWeb(
+      upstream.body as unknown as import('node:stream/web').ReadableStream
+    );
+    nodeStream.on('error', () => {
+      if (!res.headersSent) res.status(502).end();
+      else res.end();
+    });
+    nodeStream.pipe(res);
+  } catch {
+    if (!res.headersSent) {
+      res.status(503).json({
+        error:
+          'go2rtc shlyuzi ishlamayapti. Kompyuterda start-with-gateway.bat ni ishga tushiring.',
+      });
+    }
+  } finally {
+    req.off('close', closeUpstream);
+  }
+});
+
 app.post('/api/nvr/test', requireAuth, scanLimiter, async (req, res) => {
   const body = req.body as { host?: unknown; port?: unknown; protocol?: unknown };
   const host = typeof body?.host === 'string' ? body.host.trim() : '';
@@ -499,17 +616,186 @@ app.post('/api/nvr/test', requireAuth, scanLimiter, async (req, res) => {
   res.status(result.ok ? 200 : 400).json(result);
 });
 
+// ================= BULK IP PROBE & REAL CAMERA DEVICE CONFIG =================
+app.post('/api/network/bulk-probe', requireAuth, scanLimiter, async (req, res) => {
+  const rawTargets = Array.isArray(req.body?.targets)
+    ? (req.body.targets as BulkProbeTarget[])
+    : [];
+  if (rawTargets.length === 0) {
+    res.status(400).json({ error: 'Tekshirish uchun kamida bitta IP manzil yuboring.' });
+    return;
+  }
+  const results = await runBulkProbe(rawTargets);
+  res.json({
+    ok: true,
+    results,
+    onlineCount: results.filter((r) => r.reachable).length,
+    totalCount: results.length,
+  });
+});
+
+app.post('/api/device/info', requireAuth, scanLimiter, async (req, res) => {
+  const target = (req.body ?? {}) as DeviceTarget;
+  const result = await readDeviceInfo(target);
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/device/network/read', requireAuth, scanLimiter, async (req, res) => {
+  const target = (req.body ?? {}) as DeviceTarget;
+  const result = await readDeviceNetwork(target);
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/device/network/apply', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+  const body = (req.body ?? {}) as DeviceTarget & { config?: DeviceNetworkConfig };
+  if (!body.config) {
+    res.status(400).json({ ok: false, message: 'Tarmoq konfiguratsiyasi berilmagan.' });
+    return;
+  }
+  const result = await applyDeviceNetwork(body, body.config);
+  if (result.ok) {
+    appendAudit(
+      req.session!.username,
+      'device_network_updated',
+      `${body.host} -> ${body.config.dhcp ? 'DHCP' : body.config.ipAddress}`
+    );
+  }
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/device/time/sync', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+  const body = (req.body ?? {}) as DeviceTarget & { ntpServer?: string; timezone?: string };
+  const result = await syncDeviceTime(body, {
+    ntpServer: body.ntpServer,
+    timezone: body.timezone,
+  });
+  if (result.ok) {
+    appendAudit(req.session!.username, 'device_time_synced', body.host);
+  }
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/device/reboot', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+  const target = (req.body ?? {}) as DeviceTarget;
+  const result = await rebootDevice(target);
+  if (result.ok) {
+    appendAudit(req.session!.username, 'device_reboot_sent', target.host);
+  }
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/streams/sync-config', requireAuth, (req, res) => {
+  try {
+    const db = readDb();
+    const cameras = Array.isArray(req.body?.cameras)
+      ? (req.body.cameras as CameraStreamSpec[])
+      : Array.isArray(db.state?.cameras)
+      ? (db.state!.cameras as CameraStreamSpec[])
+      : [];
+    const yaml = generateGo2RtcYaml(cameras);
+    ensureDir(DATA_DIR);
+    const outPath = path.join(DATA_DIR, 'go2rtc.yaml');
+    fs.writeFileSync(outPath, yaml, 'utf8');
+    res.json({ ok: true, path: outPath, cameraCount: cameras.length });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'go2rtc.yaml yozishda xatolik.',
+    });
+  }
+});
+
+// ================= AI MANAGEMENT CENTER (STATUS, LIMITS, KEYS, TEST) =================
+app.get('/api/ai/status', requireAuth, (_req, res) => {
+  res.json(getPublicAiStatus());
+});
+
+app.put('/api/ai/settings', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const updated = updateAiSettings(body);
+  appendAudit(
+    req.session!.username,
+    'ai_settings_updated',
+    `Model: ${updated.model}, limit: ${updated.limits.dailyLimit}/kun`
+  );
+  res.json(updated);
+});
+
+app.post('/api/ai/keys', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+  const body = (req.body ?? {}) as { label?: unknown; apiKey?: unknown };
+  const label = typeof body.label === 'string' ? body.label : '';
+  const apiKey = typeof body.apiKey === 'string' ? body.apiKey : '';
+  const added = addAiApiKey(label, apiKey);
+  if (!added.ok) {
+    res.status(400).json({ error: added.error });
+    return;
+  }
+  appendAudit(req.session!.username, 'ai_key_added', added.key.label);
+  res.status(201).json(added);
+});
+
+app.patch('/api/ai/keys/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+  const id = String(req.params.id ?? '');
+  const updated = patchAiApiKey(id, (req.body ?? {}) as Record<string, unknown>);
+  if (!updated.ok) {
+    res.status(404).json({ error: updated.error });
+    return;
+  }
+  res.json(updated.status);
+});
+
+app.delete('/api/ai/keys/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+  const id = String(req.params.id ?? '');
+  const removed = deleteAiApiKey(id);
+  if (!removed.ok) {
+    res.status(400).json({ error: removed.error });
+    return;
+  }
+  appendAudit(req.session!.username, 'ai_key_deleted', id);
+  res.json(removed.status);
+});
+
+app.post('/api/ai/test', requireAuth, aiLimiter, async (req, res) => {
+  const body = (req.body ?? {}) as { keyId?: unknown };
+  const keyId = typeof body.keyId === 'string' && body.keyId.trim() ? body.keyId.trim() : undefined;
+
+  const outcome = await runWithAiFailover({
+    action: 'health_test',
+    framesCount: 0,
+    targetKeyId: keyId,
+    enforceLimits: false,
+    execute: async (client, model, thinkingLevel) => {
+      const interaction = await client.interactions.create({
+        model,
+        input: 'Faqat "TAYYOR" so‘zini qaytaring.',
+        generation_config: { thinking_level: thinkingLevel },
+        store: false,
+      });
+      return interaction.output_text?.trim() || 'TAYYOR';
+    },
+  });
+
+  if (!outcome.ok) {
+    res.status(outcome.httpStatus).json({
+      ok: false,
+      error: outcome.error,
+      status: outcome.status,
+    });
+    return;
+  }
+  res.json({
+    ok: true,
+    reply: outcome.data,
+    model: outcome.model,
+    keyLabel: outcome.keyLabel,
+    latencyMs: outcome.latencyMs,
+    status: outcome.status,
+  });
+});
+
 // ================= PROTECTED AI FRAME SEARCH =================
 app.post('/api/ai/frame-search', requireAuth, aiLimiter, async (req, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
-      res.status(503).json({
-        error:
-          'AI kaliti (GEMINI_API_KEY) topilmadi. Settings > Secrets bo‘limini tekshiring.',
-      });
-      return;
-    }
-
     const body = req.body as {
       query?: unknown;
       frames?: unknown;
@@ -530,7 +816,9 @@ app.post('/api/ai/frame-search', requireAuth, aiLimiter, async (req, res) => {
       return;
     }
 
-    const rawFrames = body.frames.slice(0, 12) as IncomingFrame[];
+    const aiState = getPublicAiStatus();
+    const maxFrames = Math.max(1, Math.min(12, aiState.limits.maxFramesPerSearch));
+    const rawFrames = body.frames.slice(0, maxFrames) as IncomingFrame[];
     const validFrames: IncomingFrame[] = [];
 
     for (const f of rawFrames) {
@@ -647,60 +935,55 @@ Agar mos ob’ekt topilsa, box maydonida 0 dan 1000 gacha normallashtirilgan koo
       required: ['results'],
     };
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-3.5-flash-lite',
-      input: inputBlocks,
-      system_instruction:
-        'Siz professional videokuzatuv (CCTV/VMS) kadr tahlilchisisiz. Javoblarni qat’iy berilgan JSON sxemasida va aniq, ixcham o‘zbek tilida qaytaring. Ko‘rinmagan narsani yoki raqamni hech qachon o‘ylab topmang.',
-      generation_config: {
-        thinking_level: 'minimal',
+    const outcome = await runWithAiFailover({
+      action: 'frame_search',
+      framesCount: validFrames.length,
+      execute: async (client, model, thinkingLevel) => {
+        const interaction = await client.interactions.create({
+          model,
+          input: inputBlocks,
+          system_instruction:
+            'Siz professional videokuzatuv (CCTV/VMS) kadr tahlilchisisiz. Javoblarni qat’iy berilgan JSON sxemasida va aniq, ixcham o‘zbek tilida qaytaring. Ko‘rinmagan narsani yoki raqamni hech qachon o‘ylab topmang.',
+          generation_config: {
+            thinking_level: thinkingLevel,
+          },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: responseSchema,
+          },
+          store: false,
+        });
+        const rawText = interaction.output_text?.trim() ?? '';
+        if (!rawText) {
+          throw new Error('AI modeldan bo‘sh javob qaytdi. Qayta urinib ko‘ring.');
+        }
+        return JSON.parse(rawText) as { results?: unknown[] };
       },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: responseSchema,
-      },
-      store: false,
     });
 
-    const rawText = interaction.output_text?.trim() ?? '';
-    if (!rawText) {
-      res.status(502).json({
-        error: 'AI modeldan bo‘sh javob qaytdi. Qayta urinib ko‘ring.',
-      });
-      return;
-    }
-
-    let parsed: { results?: unknown[] } = {};
-    try {
-      parsed = JSON.parse(rawText) as { results?: unknown[] };
-    } catch {
-      res.status(502).json({
-        error: 'AI javobini tahlil qilib bo‘lmadi. Qayta urinib ko‘ring.',
+    if (!outcome.ok) {
+      res.status(outcome.httpStatus).json({
+        error: outcome.error,
+        aiStatus: outcome.status,
       });
       return;
     }
 
     res.json({
-      model: 'gemini-3.5-flash-lite',
+      model: outcome.model,
+      keyLabel: outcome.keyLabel,
+      latencyMs: outcome.latencyMs,
       query,
       analyzedCount: validFrames.length,
-      results: Array.isArray(parsed.results) ? parsed.results : [],
+      results: Array.isArray(outcome.data.results) ? outcome.data.results : [],
+      aiStatus: outcome.status,
     });
   } catch (err: unknown) {
-    const e = err as { status?: number; message?: string };
-    const status = typeof e?.status === 'number' ? e.status : 500;
-    let message = 'AI tahlilida xatolik yuz berdi.';
-    if (status === 401 || status === 403 || e?.message?.includes('API_KEY_INVALID')) {
-      message =
-        'API kaliti noto‘g‘ri yoki ruxsat yo‘q. Settings > Secrets bo‘limidan tekshiring.';
-    } else if (status === 429) {
-      message =
-        'So‘rovlar limiti tugadi (429). Biroz kuting yoki Settings > Secrets da pullik kalitni tanlang.';
-    } else if (e?.message) {
-      message = e.message.slice(0, 220);
-    }
-    res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
+    const e = err as { message?: string };
+    res.status(502).json({
+      error: e?.message ? e.message.slice(0, 220) : 'AI tahlilida xatolik yuz berdi.',
+    });
   }
 });
 

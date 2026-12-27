@@ -2,18 +2,20 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Menu, Plus } from 'lucide-react';
 import { AppNavSidebar } from './components/AppNavSidebar';
 import { AuthGateModal } from './components/AuthGateModal';
+import { CameraConfigPage } from './components/CameraConfigPage';
 import { CameraModal } from './components/CameraModal';
 import { CamerasView } from './components/CamerasView';
 import { EventsView } from './components/EventsView';
 import { HomePortalView } from './components/HomePortalView';
 import { InspectorPanel } from './components/InspectorPanel';
 import { LiveView } from './components/LiveView';
+import { NetworkConfigPage } from './components/NetworkConfigPage';
 import { NetworkLoginModal } from './components/NetworkLoginModal';
 import { NetworkModal } from './components/NetworkModal';
 import { NetworksView } from './components/NetworksView';
 import { PlaybackView } from './components/PlaybackView';
 import { ReportExportModal } from './components/ReportExportModal';
-import { SettingsView } from './components/SettingsView';
+import { SettingsSection, SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
 import { ToastContainer } from './components/Toast';
 import {
@@ -24,6 +26,7 @@ import {
   INITIAL_SAVED_VIEWS,
 } from './data/initialData';
 import {
+  AiStatusResponse,
   AppTab,
   AuthUser,
   CameraDevice,
@@ -69,6 +72,8 @@ export default function App() {
   const [serverSynced, setServerSynced] = useState(false);
 
   const [settings, setSettings] = useState<SystemSettings>(initial.settings);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
+  const [aiStatus, setAiStatus] = useState<AiStatusResponse | null>(null);
   const [tab, setTab] = useState<AppTab>(initial.settings.startPage);
   const [networks, setNetworks] = useState<NetworkGroup[]>(initial.networks);
   const [cameras, setCameras] = useState<CameraDevice[]>(initial.cameras);
@@ -103,6 +108,8 @@ export default function App() {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingCamera, setEditingCamera] = useState<CameraDevice | null>(null);
+  const [configuringCameraId, setConfiguringCameraId] = useState<string | null>(null);
+  const [configuringNetworkId, setConfiguringNetworkId] = useState<string | null>(null);
   const [networkModalOpen, setNetworkModalOpen] = useState(false);
   const [editingNetwork, setEditingNetwork] = useState<NetworkGroup | null>(null);
   const [loginNetwork, setLoginNetwork] = useState<NetworkGroup | null>(null);
@@ -171,14 +178,14 @@ export default function App() {
       .then((res) => {
         if (cancelled) return;
         const st = res.state;
-        if (st && Array.isArray(st.networks) && st.networks.length > 0 && Array.isArray(st.cameras)) {
+        if (st && Array.isArray(st.networks) && Array.isArray(st.cameras)) {
           setNetworks(st.networks);
           setCameras(st.cameras);
           if (Array.isArray(st.events)) setEvents(st.events);
           if (Array.isArray(st.savedViews)) setSavedViews(st.savedViews);
           if (st.settings) setSettings((prev) => ({ ...prev, ...st.settings }));
           setActiveCameraIds(st.cameras.map((c) => c.id));
-          if (st.cameras[0]) setSelectedCameraId(st.cameras[0].id);
+          setSelectedCameraId(st.cameras[0]?.id ?? null);
         } else {
           // First time: seed server database with initial state
           api
@@ -206,6 +213,36 @@ export default function App() {
     }, 1200);
     return () => window.clearTimeout(timer);
   }, [currentUser, serverSynced, cameras, networks, events, savedViews, settings]);
+
+  // Load live AI status once ready
+  useEffect(() => {
+    if (!currentUser) return;
+    let cancelled = false;
+    api
+      .getAiStatus()
+      .then((res) => {
+        if (!cancelled) setAiStatus(res);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser]);
+
+  // Auto-sync go2rtc.yaml on disk when RTSP cameras change
+  useEffect(() => {
+    if (!currentUser || !serverSynced) return;
+    if (!cameras.some((c) => c.sourceType === 'rtsp')) return;
+    const timer = window.setTimeout(() => {
+      api.syncStreamConfig(cameras).catch(() => undefined);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [currentUser, serverSynced, cameras]);
+
+  const openSettingsSection = useCallback((sec: SettingsSection) => {
+    setSettingsSection(sec);
+    setTab('settings');
+  }, []);
 
   useEffect(() => {
     try {
@@ -240,12 +277,24 @@ export default function App() {
           setEditingCamera(null);
         } else if (mobileNavOpen) {
           setMobileNavOpen(false);
+        } else if (configuringCameraId) {
+          setConfiguringCameraId(null);
+        } else if (configuringNetworkId) {
+          setConfiguringNetworkId(null);
         }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [modalOpen, networkModalOpen, loginNetwork, reportModalOpen, mobileNavOpen]);
+  }, [
+    modalOpen,
+    networkModalOpen,
+    loginNetwork,
+    reportModalOpen,
+    mobileNavOpen,
+    configuringCameraId,
+    configuringNetworkId,
+  ]);
 
   // Subtle live network monitoring ticker controlled by Settings
   useEffect(() => {
@@ -376,56 +425,98 @@ export default function App() {
     pushToast(`«${net?.name ?? 'Tarmoq'}» sessiyasi qulflandi.`);
   };
 
-  const handlePingNetwork = (networkId: string) => {
+  const handlePingNetwork = async (networkId: string) => {
     const target = networks.find((n) => n.id === networkId);
+    if (!target) return;
     const stamp = new Date().toISOString();
-    setNetworks((prev) =>
-      prev.map((n) => {
-        if (n.id !== networkId) return n;
-        if (n.connectionStatus === 'disconnected') {
-          const recovered = Math.random() > 0.35;
-          if (!recovered) {
-            return { ...n, lastChecked: stamp };
+    try {
+      const probe = await api.probeTcp(target.gateway, target.port || 554);
+      setNetworks((prev) =>
+        prev.map((n) => {
+          if (n.id !== networkId) return n;
+          if (!probe.reachable) {
+            return {
+              ...n,
+              connectionStatus: 'disconnected',
+              latencyMs: 0,
+              packetLossPct: 100,
+              bandwidthMbps: 0,
+              signalQuality: 0,
+              lastChecked: stamp,
+              latencyHistory: [...n.latencyHistory.slice(-11), 0],
+            };
           }
-          const lat = 26 + Math.floor(Math.random() * 14);
+          const lat = Math.max(1, probe.latencyMs);
           return {
             ...n,
-            connectionStatus: n.isProtected && !n.isUnlocked ? 'locked' : 'connected',
+            connectionStatus: lat > 120 ? 'degraded' : 'connected',
             latencyMs: lat,
-            packetLossPct: 0.4,
-            bandwidthMbps: n.isProtected && !n.isUnlocked ? 0 : 4.2,
-            signalQuality: 85,
+            packetLossPct: 0,
+            signalQuality: lat > 120 ? 75 : 98,
             lastChecked: stamp,
             latencyHistory: [...n.latencyHistory.slice(-11), lat],
           };
-        }
-        const jitter = Math.max(4, n.latencyMs + Math.round((Math.random() - 0.5) * 6));
-        return {
-          ...n,
-          latencyMs: jitter,
-          lastChecked: stamp,
-          latencyHistory: [...n.latencyHistory.slice(-11), jitter],
-        };
-      })
-    );
-    pushToast(`«${target?.name ?? 'Tarmoq'}» ulanishi tekshirildi.`, 'info');
+        })
+      );
+      pushToast(
+        probe.reachable
+          ? `«${target.name}» javob berdi (${target.gateway}:${target.port}, ${probe.latencyMs} ms).`
+          : `«${target.name}» javob bermadi (${target.gateway}:${target.port}).`,
+        probe.reachable ? 'success' : 'warning'
+      );
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : `«${target.name}» tekshiruvida xatolik.`,
+        'warning'
+      );
+    }
   };
 
-  const handlePingAll = () => {
+  const handlePingAll = async () => {
     const stamp = new Date().toISOString();
+    let onlineCount = 0;
+    const results = await Promise.all(
+      networks.map(async (net) => {
+        try {
+          const probe = await api.probeTcp(net.gateway, net.port || 554);
+          return { id: net.id, probe };
+        } catch {
+          return { id: net.id, probe: null };
+        }
+      })
+    );
+    const byId = new Map(results.map((r) => [r.id, r.probe]));
     setNetworks((prev) =>
       prev.map((n) => {
-        if (n.connectionStatus === 'disconnected') return { ...n, lastChecked: stamp };
-        const jitter = Math.max(4, n.latencyMs + Math.round((Math.random() - 0.5) * 8));
+        const probe = byId.get(n.id);
+        if (!probe || !probe.reachable) {
+          return {
+            ...n,
+            connectionStatus: 'disconnected',
+            latencyMs: 0,
+            packetLossPct: 100,
+            signalQuality: 0,
+            lastChecked: stamp,
+            latencyHistory: [...n.latencyHistory.slice(-11), 0],
+          };
+        }
+        onlineCount += 1;
+        const lat = Math.max(1, probe.latencyMs);
         return {
           ...n,
-          latencyMs: jitter,
+          connectionStatus: lat > 120 ? 'degraded' : 'connected',
+          latencyMs: lat,
+          packetLossPct: 0,
+          signalQuality: lat > 120 ? 75 : 98,
           lastChecked: stamp,
-          latencyHistory: [...n.latencyHistory.slice(-11), jitter],
+          latencyHistory: [...n.latencyHistory.slice(-11), lat],
         };
       })
     );
-    pushToast('Barcha tarmoqlar ping orqali tekshirildi.', 'success');
+    pushToast(
+      `Haqiqiy TCP tekshiruv tugadi: ${onlineCount}/${networks.length} tarmoq javob berdi.`,
+      onlineCount > 0 ? 'success' : 'warning'
+    );
   };
 
   const handleScanNetworks = async () => {
@@ -445,8 +536,13 @@ export default function App() {
       }));
       setNetworks((prev) => [...prev, ...additions]);
       pushToast(
-        `Skanerlash tugadi: ${additions.length} ta yangi tarmoq topildi (parol talab qilinadi).`,
+        `Skanerlash tugadi: ${additions.length} ta yangi tarmoq topildi.`,
         'success'
+      );
+    } else if (networks.length === 0) {
+      pushToast(
+        'Real qurilmalarni topish uchun pastdagi LAN skaner panelidan foydalaning yoki tarmoq qo‘shing.',
+        'info'
       );
     } else {
       handlePingAll();
@@ -480,12 +576,24 @@ export default function App() {
     }
     setNetworks((prev) => prev.filter((n) => n.id !== networkId));
     if (networkFilter === networkId) setNetworkFilter('all');
+    if (configuringNetworkId === networkId) setConfiguringNetworkId(null);
     setSavedViews((prev) =>
       prev.map((v) =>
         v.networkFilter === networkId ? { ...v, networkFilter: 'all' } : v
       )
     );
     pushToast(`«${target?.name ?? 'Tarmoq'}» o‘chirildi.`);
+  };
+
+  const handleSaveFullCamera = (updated: CameraDevice) => {
+    setCameras((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    pushToast(`«${updated.name}» sozlamalari saqlandi.`, 'success');
+  };
+
+  const handleSelectNavTab = (nextTab: AppTab) => {
+    setConfiguringCameraId(null);
+    setConfiguringNetworkId(null);
+    setTab(nextTab);
   };
 
   const handleLoadSavedView = (view: SavedViewPreset) => {
@@ -715,11 +823,43 @@ export default function App() {
       return;
     }
 
+    let targetNetId = networks[0]?.id ?? '';
+    if (!targetNetId) {
+      const localNet: NetworkGroup = {
+        id: `net-local-${Date.now()}`,
+        name: 'Mahalliy qurilmalar',
+        location: 'Operator kompyuteri',
+        subnet: '127.0.0.0/8',
+        description: 'Avtomatik yaratilgan mahalliy tarmoq',
+        protocol: 'HTTP/MJPEG',
+        gateway: '127.0.0.1',
+        port: 80,
+        dnsServer: '8.8.8.8',
+        vlanId: 'LOCAL',
+        connectionStatus: 'connected',
+        latencyMs: 1,
+        packetLossPct: 0,
+        bandwidthMbps: 0,
+        maxBandwidthMbps: 100,
+        signalQuality: 100,
+        autoReconnect: true,
+        encryption: 'Ochiq (Parolsiz)',
+        isProtected: false,
+        authUsername: '',
+        authPassHash: '',
+        isUnlocked: true,
+        lastChecked: new Date().toISOString(),
+        latencyHistory: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+      };
+      setNetworks((prev) => [...prev, localNet]);
+      targetNetId = localNet.id;
+    }
+
     const cam: CameraDevice = {
       id: `cam-web-${Date.now()}`,
       code: `WEB-01`,
       name: 'Mahalliy veb-kamera',
-      networkId: networks[0]?.id ?? 'net-hq',
+      networkId: targetNetId,
       location: 'Operator ish joyi',
       sourceType: 'webcam',
       streamUrl: 'webcam://local',
@@ -764,6 +904,7 @@ export default function App() {
       location: string;
       sourceType: StreamSourceType;
       streamUrl: string;
+      rtspUrl?: string;
       ipAddress: string;
       resolution: string;
       fps: number;
@@ -828,6 +969,7 @@ export default function App() {
         location: data.location,
         sourceType: data.sourceType,
         streamUrl: data.streamUrl,
+        rtspUrl: data.rtspUrl,
         ipAddress: data.ipAddress,
         resolution: data.resolution,
         fps: data.fps,
@@ -876,6 +1018,9 @@ export default function App() {
     if (selectedCameraId === cameraId) {
       const nextCam = cameras.find((c) => c.id !== cameraId);
       setSelectedCameraId(nextCam?.id ?? null);
+    }
+    if (configuringCameraId === cameraId) {
+      setConfiguringCameraId(null);
     }
     pushToast(`«${target?.name ?? 'Kamera'}» o‘chirildi.`);
   };
@@ -978,15 +1123,49 @@ export default function App() {
       pushToast(`${host.ip} allaqachon «${existing.name}» sifatida qo‘shilgan.`, 'info');
       return;
     }
-    const targetNet = networks[0]?.id ?? 'net-hq';
+    let targetNet = networks[0]?.id ?? '';
+    if (!targetNet) {
+      const parts = host.ip.split('.');
+      const subnetBase = parts.length === 4 ? `${parts[0]}.${parts[1]}.${parts[2]}.0/24` : '192.168.1.0/24';
+      const gw = parts.length === 4 ? `${parts[0]}.${parts[1]}.${parts[2]}.1` : '192.168.1.1';
+      const createdNet: NetworkGroup = {
+        id: `net-lan-${Date.now()}`,
+        name: `Lokal tarmoq (${subnetBase})`,
+        location: 'LAN skaneri',
+        subnet: subnetBase,
+        description: 'Skanerda topilgan kamera uchun avtomatik yaratildi',
+        protocol: 'RTSP',
+        gateway: gw,
+        port: 554,
+        dnsServer: '8.8.8.8',
+        vlanId: 'LAN-01',
+        connectionStatus: 'connected',
+        latencyMs: Math.max(1, host.latencyMs),
+        packetLossPct: 0,
+        bandwidthMbps: 3,
+        maxBandwidthMbps: 100,
+        signalQuality: 95,
+        autoReconnect: true,
+        encryption: 'Ochiq (Parolsiz)',
+        isProtected: false,
+        authUsername: '',
+        authPassHash: '',
+        isUnlocked: true,
+        discovered: true,
+        lastChecked: new Date().toISOString(),
+        latencyHistory: Array(12).fill(Math.max(1, host.latencyMs)),
+      };
+      setNetworks((prev) => [...prev, createdNet]);
+      targetNet = createdNet.id;
+    }
     const created: CameraDevice = {
       id: `cam-lan-${Date.now()}`,
       code: `LAN-${host.ip.split('.').pop()}`,
       name: `${host.vendorHint.split(' ')[0]} (${host.ip})`,
       networkId: targetNet,
       location: 'Skanerda topilgan LAN qurilma',
-      sourceType: 'simulated',
-      streamUrl: '/src/assets/images/cam_main_entrance_1798011909134.jpg',
+      sourceType: 'rtsp',
+      streamUrl: host.suggestedRtspUrl,
       rtspUrl: host.suggestedRtspUrl,
       ipAddress: host.ip,
       resolution: '1920×1080',
@@ -1016,8 +1195,10 @@ export default function App() {
     setCameras((prev) => [created, ...prev]);
     setActiveCameraIds((prev) => [created.id, ...prev]);
     setSelectedCameraId(created.id);
+    setEditingCamera(created);
+    setModalOpen(true);
     pushToast(
-      `«${created.name}» RTSP shabloni bilan qo‘shildi. go2rtc.yaml ni yuklab olib ulashingiz mumkin.`,
+      `«${created.name}» RTSP sifatida qo‘shildi. Kamera login/parolini kiritib saqlang.`,
       'success'
     );
   };
@@ -1074,7 +1255,7 @@ export default function App() {
         organizationName={settings.organizationName}
         currentUsername={authRequired ? activeUser.username : undefined}
         currentRole={authRequired ? activeUser.role : undefined}
-        onSelectTab={setTab}
+        onSelectTab={handleSelectNavTab}
         onToggleCollapse={() => setNavCollapsed((v) => !v)}
         onCloseMobile={() => setMobileNavOpen(false)}
         onOpenExcelReport={() => setReportModalOpen(true)}
@@ -1095,7 +1276,11 @@ export default function App() {
               <Menu className="w-5 h-5" />
             </button>
             <h2 className="text-sm sm:text-base font-semibold tracking-tight text-white truncate whitespace-nowrap">
-              {PAGE_TITLES[tab]}
+              {configuringCameraId
+                ? 'Kamera sozlamalari studiyasi'
+                : configuringNetworkId
+                ? 'Tarmoq sozlamalari studiyasi'
+                : PAGE_TITLES[tab]}
             </h2>
           </div>
 
@@ -1116,13 +1301,55 @@ export default function App() {
 
         {/* Main Content Workspace */}
         <main className="flex-1 flex min-h-0 overflow-hidden">
+        {configuringCameraId && cameras.some((c) => c.id === configuringCameraId) ? (
+          <CameraConfigPage
+            key={configuringCameraId}
+            camera={cameras.find((c) => c.id === configuringCameraId)!}
+            networks={networks}
+            onBack={() => setConfiguringCameraId(null)}
+            onOpenInLive={(id) => {
+              setConfiguringCameraId(null);
+              if (!activeCameraIds.includes(id)) {
+                setActiveCameraIds((prev) => [id, ...prev]);
+              }
+              setSelectedCameraId(id);
+              setTab('live');
+            }}
+            onSave={handleSaveFullCamera}
+            onNotify={pushToast}
+          />
+        ) : configuringNetworkId && networks.some((n) => n.id === configuringNetworkId) ? (
+          <NetworkConfigPage
+            key={configuringNetworkId}
+            network={networks.find((n) => n.id === configuringNetworkId)!}
+            cameras={cameras}
+            canDelete={networks.length > 1}
+            onBack={() => setConfiguringNetworkId(null)}
+            onSave={(updated) => handleSaveNetwork(updated, false)}
+            onDelete={(id) => {
+              handleDeleteNetwork(id);
+            }}
+            onOpenNetworkCameras={(netId) => {
+              setConfiguringNetworkId(null);
+              handleOpenNetworkGroup(netId);
+            }}
+            onConfigureCamera={(camId) => {
+              setConfiguringNetworkId(null);
+              setConfiguringCameraId(camId);
+            }}
+            onNotify={pushToast}
+          />
+        ) : (
+          <>
         {tab === 'home' && (
           <HomePortalView
             cameras={cameras}
             networks={networks}
             events={events}
             settings={settings}
+            aiStatus={aiStatus}
             onNavigate={setTab}
+            onOpenAiSettings={() => openSettingsSection('ai')}
             onOpenExcelReport={() => setReportModalOpen(true)}
             onAddCamera={() => {
               setEditingCamera(null);
@@ -1202,6 +1429,7 @@ export default function App() {
                   onUpdateSettings={handleUpdateSettings}
                   onJumpToEvent={handleJumpToEvent}
                   onJumpToArchive={handleJumpToArchive}
+                  onOpenCameraConfig={(cam) => setConfiguringCameraId(cam.id)}
                   onCreateManualAlert={handleCreateManualAlert}
                   onQuickBookmark={(cam) =>
                     handleBookmark(
@@ -1222,6 +1450,9 @@ export default function App() {
             networks={networks}
             events={events}
             initialJumpTarget={playbackJumpTarget}
+            aiStatus={aiStatus}
+            onAiStatusChange={setAiStatus}
+            onOpenAiSettings={() => openSettingsSection('ai')}
             onSnapshot={handleSnapshot}
             onBookmark={handleBookmark}
             onGoToLive={() => setTab('live')}
@@ -1265,6 +1496,7 @@ export default function App() {
               setEditingCamera(cam);
               setModalOpen(true);
             }}
+            onConfigureCamera={(cam) => setConfiguringCameraId(cam.id)}
             onDeleteCamera={handleDeleteCamera}
             onToggleCameraStatus={handleToggleCameraStatus}
             onOpenInLive={(id) => {
@@ -1295,6 +1527,7 @@ export default function App() {
               setEditingNetwork(net);
               setNetworkModalOpen(true);
             }}
+            onConfigureNetwork={(net) => setConfiguringNetworkId(net.id)}
             onRequestLogin={handleRequestNetworkLogin}
             onLockNetwork={handleLockNetwork}
             onOpenNetworkCameras={handleOpenNetworkGroup}
@@ -1310,6 +1543,9 @@ export default function App() {
             networks={networks}
             events={events}
             savedViews={savedViews}
+            initialSection={settingsSection}
+            aiStatus={aiStatus}
+            onAiStatusChange={setAiStatus}
             onUpdateSettings={handleUpdateSystemSettings}
             onApplyDefaultsToAllCameras={handleApplyDefaultsToAllCameras}
             onPingAllNetworks={handlePingAll}
@@ -1322,6 +1558,8 @@ export default function App() {
             onNotify={pushToast}
             onLogout={handleLogout}
           />
+        )}
+          </>
         )}
         </main>
       </div>

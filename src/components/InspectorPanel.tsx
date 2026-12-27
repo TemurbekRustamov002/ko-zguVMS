@@ -12,6 +12,7 @@ import {
   Moon,
   Plus,
   RotateCcw,
+  Settings,
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
@@ -31,6 +32,7 @@ interface InspectorPanelProps {
   ) => void;
   onJumpToEvent: (ev: SecurityEvent) => void;
   onJumpToArchive: (camera: CameraDevice) => void;
+  onOpenCameraConfig: (camera: CameraDevice) => void;
   onCreateManualAlert: (camera: CameraDevice, note: string) => void;
   onQuickBookmark: (camera: CameraDevice) => void;
 }
@@ -45,6 +47,7 @@ export function InspectorPanel({
   onUpdateSettings,
   onJumpToEvent,
   onJumpToArchive,
+  onOpenCameraConfig,
   onCreateManualAlert,
   onQuickBookmark,
 }: InspectorPanelProps) {
@@ -131,6 +134,15 @@ export function InspectorPanel({
               : 'O‘chirilgan'}
           </div>
         </div>
+
+        <button
+          type="button"
+          onClick={() => onOpenCameraConfig(camera)}
+          className="mt-3 w-full h-8 rounded-md bg-[#162235] hover:bg-[#2563EB] border border-[#243857] text-xs font-medium text-[#93C5FD] hover:text-white inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+        >
+          <Settings className="w-3.5 h-3.5" />
+          Kamera sozlamalari
+        </button>
       </div>
 
       {/* Digital PTZ Control Pad */}

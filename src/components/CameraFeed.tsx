@@ -15,6 +15,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { CameraDevice } from '../types/vms';
+import { api, streamKeyForCamera } from '../utils/api';
 import { formatFullDateTime, pad2 } from '../utils/time';
 
 interface CameraFeedProps {
@@ -76,7 +77,72 @@ export function CameraFeed({
   const [isMuted, setIsMuted] = useState(!camera.audioEnabled);
   const [webcamError, setWebcamError] = useState<string | null>(null);
   const [streamError, setStreamError] = useState(false);
+  const [rtspState, setRtspState] = useState<{
+    status: 'idle' | 'connecting' | 'ready' | 'error';
+    transport: 'mp4' | 'mjpeg';
+    streamKey: string;
+    message?: string;
+    retryNonce: number;
+  }>({ status: 'idle', transport: 'mp4', streamKey: '', retryNonce: 0 });
   const [nowClock, setNowClock] = useState(() => new Date());
+
+  // Reset streamError whenever source URL changes
+  useEffect(() => {
+    setStreamError(false);
+  }, [camera.sourceType, camera.streamUrl, camera.rtspUrl]);
+
+  // Register and connect real RTSP stream via local go2rtc proxy
+  useEffect(() => {
+    if (camera.sourceType !== 'rtsp' || camera.status === 'offline' || isNetworkLocked) return;
+    const rawRtsp = (camera.rtspUrl || camera.streamUrl || '').trim();
+    const key = streamKeyForCamera(camera.code, camera.id);
+    if (!rawRtsp.toLowerCase().startsWith('rtsp://')) {
+      setRtspState((prev) => ({
+        ...prev,
+        status: 'error',
+        streamKey: key,
+        message: 'RTSP manzili kiritilmagan (rtsp://login:parol@IP:554/...).',
+      }));
+      return;
+    }
+
+    let cancelled = false;
+    setRtspState((prev) => ({ ...prev, status: 'connecting', streamKey: key, transport: 'mp4', message: undefined }));
+    api
+      .registerStream(key, rawRtsp)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.ok) {
+          setRtspState((prev) => ({
+            ...prev,
+            status: 'ready',
+            streamKey: res.streamKey || key,
+            transport: 'mp4',
+            message: undefined,
+          }));
+        } else {
+          setRtspState((prev) => ({
+            ...prev,
+            status: 'error',
+            streamKey: key,
+            message: res.error || 'go2rtc shlyuziga ulanib bo‘lmadi.',
+          }));
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setRtspState((prev) => ({
+          ...prev,
+          status: 'error',
+          streamKey: key,
+          message: err instanceof Error ? err.message : 'RTSP ulanishida xatolik.',
+        }));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [camera.sourceType, camera.status, camera.rtspUrl, camera.streamUrl, camera.code, camera.id, isNetworkLocked, rtspState.retryNonce]);
 
   // Tick live clock once per second
   useEffect(() => {
@@ -144,7 +210,7 @@ export function CameraFeed({
 
   // Sync external video playback rate/state
   useEffect(() => {
-    if (camera.sourceType !== 'video' || !videoRef.current) return;
+    if ((camera.sourceType !== 'video' && camera.sourceType !== 'rtsp') || !videoRef.current) return;
     const vid = videoRef.current;
     if (mode === 'playback') {
       if (playbackPlaying && !isPaused) {
@@ -157,7 +223,7 @@ export function CameraFeed({
       if (isPaused) vid.pause();
       else vid.play().catch(() => {});
     }
-  }, [camera.sourceType, mode, playbackPlaying, playbackSpeed, isPaused]);
+  }, [camera.sourceType, mode, playbackPlaying, playbackSpeed, isPaused, rtspState.status, rtspState.transport]);
 
   // Subtle HTML5 Canvas CCTV live/playback renderer for simulated streams
   useEffect(() => {
@@ -477,6 +543,62 @@ export function CameraFeed({
             autoPlay
             playsInline
             muted
+            className="absolute inset-0 w-full h-full object-cover"
+            style={{ filter: cssMediaFilter, transform: cssTransform }}
+          />
+        )
+      ) : camera.sourceType === 'rtsp' ? (
+        rtspState.status === 'connecting' || rtspState.status === 'idle' ? (
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0C1017] text-[#94A3B8] p-4 text-center">
+            <RefreshCw className="w-6 h-6 mb-2 text-[#60A5FA] animate-spin" />
+            <p className="text-xs text-[#CBD5E1]">RTSP oqimiga ulanmoqda...</p>
+            <p className="text-[11px] font-mono text-[#64748B] mt-1">{camera.ipAddress}</p>
+          </div>
+        ) : rtspState.status === 'error' || streamError ? (
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0C1017] text-[#94A3B8] p-4 text-center">
+            <VideoOff className="w-7 h-7 mb-2 text-[#F59E0B]" />
+            <p className="text-xs font-medium text-[#E2E8F0]">Real RTSP oqim ulanmadi</p>
+            <p className="text-[11px] text-[#7D8CA3] mt-1 max-w-[290px] leading-relaxed">
+              {rtspState.message || 'go2rtc shlyuzidan video oqim olib bo‘lmadi.'}
+            </p>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setStreamError(false);
+                setRtspState((prev) => ({
+                  ...prev,
+                  status: 'connecting',
+                  transport: 'mp4',
+                  retryNonce: prev.retryNonce + 1,
+                }));
+              }}
+              className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#1B2432] hover:bg-[#253245] text-[#E6ECF5] border border-[#2C394E] cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Qayta ulanish
+            </button>
+          </div>
+        ) : rtspState.transport === 'mp4' ? (
+          <video
+            key={`mp4-${rtspState.streamKey}-${rtspState.retryNonce}`}
+            ref={videoRef}
+            src={`/api/streams/live/${encodeURIComponent(rtspState.streamKey)}?mode=mp4`}
+            autoPlay
+            playsInline
+            muted={isMuted}
+            onError={() =>
+              setRtspState((prev) => ({ ...prev, transport: 'mjpeg' }))
+            }
+            className="absolute inset-0 w-full h-full object-cover"
+            style={{ filter: cssMediaFilter, transform: cssTransform }}
+          />
+        ) : (
+          <img
+            key={`mjpeg-${rtspState.streamKey}-${rtspState.retryNonce}`}
+            src={`/api/streams/live/${encodeURIComponent(rtspState.streamKey)}?mode=mjpeg`}
+            alt={camera.name}
+            onError={() => setStreamError(true)}
             className="absolute inset-0 w-full h-full object-cover"
             style={{ filter: cssMediaFilter, transform: cssTransform }}
           />

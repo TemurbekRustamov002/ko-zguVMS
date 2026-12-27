@@ -34,8 +34,8 @@ if %ERRORLEVEL% NEQ 0 goto :error
 
 echo.
 echo [TAYYOR] Barcha .exe fayllar "release" papkasida yaratildi!
-echo  - O'rnatiluvchi: release\Kozgu VMS-0.0.0-x64.exe
-echo  - Fleshka uchun: release\Kozgu VMS-Portable-0.0.0-x64.exe
+echo  - O'rnatiluvchi: release\Kozgu VMS-1.0.0-x64.exe
+echo  - Fleshka uchun: release\Kozgu VMS-Portable-1.0.0-x64.exe
 echo.
 pause
 exit /b 0

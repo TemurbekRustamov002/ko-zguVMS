@@ -9,11 +9,13 @@ import {
   ImagePlus,
   Loader2,
   ScanSearch,
+  Settings,
   Trash2,
   Upload,
+  Video,
 } from 'lucide-react';
-import { CameraDevice, NetworkGroup } from '../types/vms';
-import { apiFetch } from '../utils/api';
+import { AiStatusResponse, CameraDevice, NetworkGroup } from '../types/vms';
+import { api, apiFetch, streamKeyForCamera } from '../utils/api';
 import {
   CandidateFrame,
   extractFrameFromImageUrl,
@@ -40,6 +42,9 @@ interface AiFrameResult {
 interface FrameSearchPanelProps {
   cameras: CameraDevice[];
   networks: NetworkGroup[];
+  aiStatus?: AiStatusResponse | null;
+  onAiStatusChange?: (status: AiStatusResponse) => void;
+  onOpenAiSettings?: () => void;
   onJumpToArchive: (cameraId: string, dayOffset: number, secondOfDay: number) => void;
   onSaveBookmark: (
     camera: CameraDevice,
@@ -62,6 +67,9 @@ const EXAMPLE_QUERIES = [
 export function FrameSearchPanel({
   cameras,
   networks,
+  aiStatus,
+  onAiStatusChange,
+  onOpenAiSettings,
   onJumpToArchive,
   onSaveBookmark,
 }: FrameSearchPanelProps) {
@@ -71,7 +79,10 @@ export function FrameSearchPanel({
   const [query, setQuery] = useState('');
   const [dayOffset, setDayOffset] = useState(0);
   const [selectedCamIds, setSelectedCamIds] = useState<string[]>(() =>
-    cameras.filter((c) => c.sourceType === 'simulated').slice(0, 6).map((c) => c.id)
+    cameras
+      .filter((c) => c.sourceType === 'simulated' || c.sourceType === 'rtsp')
+      .slice(0, 6)
+      .map((c) => c.id)
   );
   const [uploadedFrames, setUploadedFrames] = useState<CandidateFrame[]>([]);
   const [extracting, setExtracting] = useState(false);
@@ -81,15 +92,18 @@ export function FrameSearchPanel({
   const [analyzedFrames, setAnalyzedFrames] = useState<CandidateFrame[]>([]);
   const [results, setResults] = useState<AiFrameResult[]>([]);
   const [usedModel, setUsedModel] = useState<string>('');
+  const [usedKeyLabel, setUsedKeyLabel] = useState<string>('');
+  const [usedLatencyMs, setUsedLatencyMs] = useState<number>(0);
   const [plateFilter, setPlateFilter] = useState('');
   const [showNonMatches, setShowNonMatches] = useState(false);
 
   const netMap = useMemo(() => new Map(networks.map((n) => [n.id, n.name])), [networks]);
   const camMap = useMemo(() => new Map(cameras.map((c) => [c.id, c])), [cameras]);
-  const simulatedCameras = useMemo(
-    () => cameras.filter((c) => c.sourceType === 'simulated'),
+  const searchableCameras = useMemo(
+    () => cameras.filter((c) => c.sourceType === 'simulated' || c.sourceType === 'rtsp'),
     [cameras]
   );
+  const maxFramesAllowed = Math.max(1, Math.min(12, aiStatus?.limits.maxFramesPerSearch ?? 8));
 
   const toggleCam = (id: string) => {
     setSelectedCamIds((prev) =>
@@ -148,9 +162,9 @@ export function FrameSearchPanel({
           setSearching(false);
           return;
         }
-        candidates = uploadedFrames.slice(0, 12);
+        candidates = uploadedFrames.slice(0, maxFramesAllowed);
       } else {
-        const chosen = simulatedCameras.filter((c) => selectedCamIds.includes(c.id));
+        const chosen = searchableCameras.filter((c) => selectedCamIds.includes(c.id));
         if (chosen.length === 0) {
           setError('Qidiruv uchun kamida bitta kamerani tanlang.');
           setSearching(false);
@@ -158,17 +172,40 @@ export function FrameSearchPanel({
         }
         const baseSec =
           dayOffset === 0 ? Math.max(600, getCurrentSecondOfDay() - 1800) : 14 * 3600;
-        candidates = await Promise.all(
-          chosen.slice(0, 8).map((cam, idx) =>
-            extractFrameFromImageUrl(cam.streamUrl, {
+        const settled = await Promise.allSettled(
+          chosen.slice(0, maxFramesAllowed).map(async (cam, idx) => {
+            let srcUrl = cam.streamUrl;
+            if (cam.sourceType === 'rtsp') {
+              const key = streamKeyForCamera(cam.code, cam.id);
+              const targetRtsp = cam.rtspUrl || cam.streamUrl;
+              const reg = await api.registerStream(key, targetRtsp);
+              if (!reg.ok) {
+                throw new Error(reg.error || `${cam.name}: go2rtc oqimi tayyor emas`);
+              }
+              srcUrl = `/api/streams/live/${encodeURIComponent(key)}?mode=snapshot&ts=${Date.now()}`;
+            }
+            return extractFrameFromImageUrl(srcUrl, {
               id: `cam-frame-${cam.id}-${idx}`,
               cameraId: cam.id,
               cameraName: `${cam.code} · ${cam.name}`,
               dayOffset,
               secondOfDay: Math.max(0, baseSec - idx * 420),
-            })
-          )
+            });
+          })
         );
+        candidates = settled
+          .filter((r): r is PromiseFulfilledResult<CandidateFrame> => r.status === 'fulfilled')
+          .map((r) => r.value);
+        if (candidates.length === 0) {
+          const firstFail = settled.find((r) => r.status === 'rejected') as
+            | PromiseRejectedResult
+            | undefined;
+          const reason =
+            firstFail?.reason instanceof Error
+              ? firstFail.reason.message
+              : 'Tanlangan kameralardan kadr olib bo‘lmadi.';
+          throw new Error(reason);
+        }
       }
 
       const res = await apiFetch('/api/ai/frame-search', {
@@ -189,8 +226,15 @@ export function FrameSearchPanel({
       const payload = (await res.json()) as {
         error?: string;
         model?: string;
+        keyLabel?: string;
+        latencyMs?: number;
         results?: AiFrameResult[];
+        aiStatus?: AiStatusResponse;
       };
+
+      if (payload.aiStatus) {
+        onAiStatusChange?.(payload.aiStatus);
+      }
 
       if (!res.ok) {
         throw new Error(payload.error || `Server xatosi (${res.status})`);
@@ -198,7 +242,9 @@ export function FrameSearchPanel({
 
       setAnalyzedFrames(candidates);
       setResults(Array.isArray(payload.results) ? payload.results : []);
-      setUsedModel(payload.model || 'gemini-3.5-flash-lite');
+      setUsedModel(payload.model || aiStatus?.model || 'gemini-3.5-flash-lite');
+      setUsedKeyLabel(payload.keyLabel || '');
+      setUsedLatencyMs(payload.latencyMs || 0);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Qidiruvda xatolik yuz berdi.');
     } finally {
@@ -269,7 +315,7 @@ export function FrameSearchPanel({
                 AI kadr va raqam qidiruvi
               </h2>
               <p className="text-xs text-[#7D8CA3] mt-0.5">
-                Kiyim rangi, transport turi, harakat yoki davlat raqami bo‘yicha arxiv kadrlaridan qidirish
+                Kiyim rangi, transport turi, harakat yoki davlat raqami bo‘yicha arxiv va real RTSP kadrlaridan qidirish
               </p>
             </div>
 
@@ -277,7 +323,7 @@ export function FrameSearchPanel({
               <button
                 type="button"
                 onClick={() => setSourceMode('cameras')}
-                className={`px-3 py-1.5 text-xs rounded transition-colors whitespace-nowrap ${
+                className={`px-3 py-1.5 text-xs rounded transition-colors whitespace-nowrap cursor-pointer ${
                   sourceMode === 'cameras'
                     ? 'bg-[#3B82F6] text-white font-medium'
                     : 'text-[#94A3B8] hover:text-white'
@@ -288,7 +334,7 @@ export function FrameSearchPanel({
               <button
                 type="button"
                 onClick={() => setSourceMode('upload')}
-                className={`px-3 py-1.5 text-xs rounded transition-colors whitespace-nowrap ${
+                className={`px-3 py-1.5 text-xs rounded transition-colors whitespace-nowrap cursor-pointer ${
                   sourceMode === 'upload'
                     ? 'bg-[#3B82F6] text-white font-medium'
                     : 'text-[#94A3B8] hover:text-white'
@@ -298,6 +344,56 @@ export function FrameSearchPanel({
               </button>
             </div>
           </div>
+
+          {/* Live AI Status Bar */}
+          {aiStatus && (
+            <div className="px-3.5 py-2.5 rounded-md bg-[#0E131B] border border-[#1E2837] flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    aiStatus.overallStatus === 'ready'
+                      ? 'bg-[#22C55E]'
+                      : aiStatus.overallStatus === 'rate_limited'
+                      ? 'bg-[#F59E0B]'
+                      : 'bg-[#EF4444]'
+                  }`}
+                />
+                <span
+                  className={`font-medium whitespace-nowrap ${
+                    aiStatus.overallStatus === 'ready'
+                      ? 'text-[#4ADE80]'
+                      : aiStatus.overallStatus === 'rate_limited'
+                      ? 'text-[#FCD34D]'
+                      : 'text-[#FCA5A5]'
+                  }`}
+                >
+                  {aiStatus.overallStatus === 'ready'
+                    ? 'AI tayyor'
+                    : aiStatus.overallStatus === 'rate_limited'
+                    ? 'Limitda'
+                    : aiStatus.overallStatus === 'no_key'
+                    ? 'API kalit ulanmagan'
+                    : 'AI xatolik'}
+                </span>
+                <span className="text-[#475569]">·</span>
+                <span className="font-mono text-[#94A3B8] truncate">{aiStatus.model}</span>
+                <span className="text-[#475569]">·</span>
+                <span className="font-mono tabular-nums text-[#7D8CA3] whitespace-nowrap">
+                  {aiStatus.usage.dailyUsed}/{aiStatus.limits.dailyLimit} bugun · maks. {maxFramesAllowed} kadr
+                </span>
+              </div>
+              {onOpenAiSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenAiSettings}
+                  className="inline-flex items-center gap-1.5 text-[#60A5FA] hover:text-[#93C5FD] font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  AI sozlamalari
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Search Form */}
           <form onSubmit={handleRunSearch} className="flex flex-col sm:flex-row gap-2.5">
@@ -357,7 +453,7 @@ export function FrameSearchPanel({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <span className="text-xs font-medium text-[#CBD5E1]">
-                  Tekshiriladigan kameralar ({selectedCamIds.length}/{simulatedCameras.length})
+                  Tekshiriladigan kameralar ({selectedCamIds.length}/{searchableCameras.length})
                 </span>
                 <select
                   value={dayOffset}
@@ -375,8 +471,8 @@ export function FrameSearchPanel({
               <div className="flex items-center gap-2 text-[11px]">
                 <button
                   type="button"
-                  onClick={() => setSelectedCamIds(simulatedCameras.map((c) => c.id))}
-                  className="text-[#60A5FA] hover:text-[#93C5FD]"
+                  onClick={() => setSelectedCamIds(searchableCameras.map((c) => c.id))}
+                  className="text-[#60A5FA] hover:text-[#93C5FD] cursor-pointer"
                 >
                   Hammasini tanlash
                 </button>
@@ -384,7 +480,7 @@ export function FrameSearchPanel({
                 <button
                   type="button"
                   onClick={() => setSelectedCamIds([])}
-                  className="text-[#94A3B8] hover:text-white"
+                  className="text-[#94A3B8] hover:text-white cursor-pointer"
                 >
                   Tozalash
                 </button>
@@ -392,29 +488,37 @@ export function FrameSearchPanel({
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
-              {simulatedCameras.map((cam) => {
+              {searchableCameras.map((cam) => {
                 const checked = selectedCamIds.includes(cam.id);
+                const isRtsp = cam.sourceType === 'rtsp';
                 return (
                   <button
                     key={cam.id}
                     type="button"
                     onClick={() => toggleCam(cam.id)}
-                    className={`flex items-center gap-2.5 p-1.5 rounded-md border text-left transition-colors ${
+                    className={`flex items-center gap-2.5 p-1.5 rounded-md border text-left transition-colors cursor-pointer ${
                       checked
                         ? 'bg-[#172336] border-[#3B82F6]/70 text-white'
                         : 'bg-[#111722] border-[#1F2735] text-[#94A3B8] hover:border-[#334155]'
                     }`}
                   >
-                    <img
-                      src={cam.streamUrl}
-                      alt={cam.name}
-                      referrerPolicy="no-referrer"
-                      className="w-14 h-9 rounded object-cover shrink-0"
-                    />
+                    {isRtsp ? (
+                      <div className="w-14 h-9 rounded bg-[#0A0F17] border border-[#243044] flex flex-col items-center justify-center shrink-0 text-[#60A5FA]">
+                        <Video className="w-3.5 h-3.5" />
+                        <span className="text-[8px] font-mono leading-none mt-0.5">RTSP</span>
+                      </div>
+                    ) : (
+                      <img
+                        src={cam.streamUrl}
+                        alt={cam.name}
+                        referrerPolicy="no-referrer"
+                        className="w-14 h-9 rounded object-cover shrink-0"
+                      />
+                    )}
                     <div className="min-w-0">
                       <div className="text-xs font-medium truncate">{cam.name}</div>
                       <div className="text-[10px] text-[#64748B] truncate">
-                        {cam.code} · {netMap.get(cam.networkId) ?? ''}
+                        {cam.code} · {isRtsp ? 'Real oqim' : netMap.get(cam.networkId) ?? ''}
                       </div>
                     </div>
                   </button>
@@ -501,9 +605,20 @@ export function FrameSearchPanel({
 
         {/* Error banner */}
         {error && (
-          <div className="flex items-start gap-2.5 px-4 py-3 rounded-md bg-[#2A1719] border border-[#5C2328] text-xs text-[#FCA5A5]">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{error}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 rounded-md bg-[#2A1719] border border-[#5C2328] text-xs text-[#FCA5A5]">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+            {onOpenAiSettings && (
+              <button
+                type="button"
+                onClick={onOpenAiSettings}
+                className="text-[#93C5FD] hover:text-white underline underline-offset-2 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                AI sozlamalarini ochish
+              </button>
+            )}
           </div>
         )}
 
@@ -516,7 +631,9 @@ export function FrameSearchPanel({
                   Topilgan kadrlar: {matchedItems.length} / {mergedResults.length}
                 </span>
                 <span className="font-mono text-[11px] text-[#64748B]">
-                  Model: {usedModel}
+                  {usedModel}
+                  {usedLatencyMs > 0 ? ` · ${usedLatencyMs} ms` : ''}
+                  {usedKeyLabel ? ` · ${usedKeyLabel}` : ''}
                 </span>
               </div>
 

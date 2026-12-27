@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -12,11 +12,13 @@ import {
   Server,
   Shield,
   Sliders,
+  Sparkles,
   Upload,
   User,
   Volume2,
 } from 'lucide-react';
 import {
+  AiStatusResponse,
   AuthUser,
   CameraDevice,
   GridLayout,
@@ -28,12 +30,14 @@ import {
 } from '../types/vms';
 import { DEFAULT_SETTINGS } from '../utils/storage';
 import { playAlertChime } from '../utils/sound';
+import { AiSettingsPanel } from './AiSettingsPanel';
 import { GatewayAndExePanel, UsersSettingsPanel } from './ProductionSettingsTabs';
 
-type SettingsSection =
+export type SettingsSection =
   | 'general'
   | 'cameras'
   | 'network'
+  | 'ai'
   | 'reports'
   | 'users'
   | 'gateway'
@@ -45,6 +49,9 @@ interface SettingsViewProps {
   networks: NetworkGroup[];
   events: SecurityEvent[];
   savedViews: SavedViewPreset[];
+  initialSection?: SettingsSection;
+  aiStatus?: AiStatusResponse | null;
+  onAiStatusChange?: (status: AiStatusResponse) => void;
   onUpdateSettings: (patch: Partial<SystemSettings>) => void;
   onApplyDefaultsToAllCameras: () => void;
   onPingAllNetworks: () => void;
@@ -81,6 +88,12 @@ const SECTION_TABS: Array<{
     label: 'Tarmoq va monitoring',
     description: 'Avtomatik ping va tekshiruv oralig‘i',
     icon: Activity,
+  },
+  {
+    id: 'ai',
+    label: 'AI boshqaruvi',
+    description: 'API kalitlar, model va limitlar',
+    icon: Sparkles,
   },
   {
     id: 'reports',
@@ -150,6 +163,9 @@ export function SettingsView({
   networks,
   events,
   savedViews,
+  initialSection,
+  aiStatus,
+  onAiStatusChange,
   onUpdateSettings,
   onApplyDefaultsToAllCameras,
   onPingAllNetworks,
@@ -162,9 +178,16 @@ export function SettingsView({
   onNotify,
   onLogout,
 }: SettingsViewProps) {
-  const [section, setSection] = useState<SettingsSection>('general');
+  const [section, setSection] = useState<SettingsSection>(initialSection ?? 'general');
   const [confirmReset, setConfirmReset] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (initialSection) {
+      setSection(initialSection);
+      setConfirmReset(false);
+    }
+  }, [initialSection]);
 
   const handleResetDefaultsOnly = () => {
     onUpdateSettings({ ...DEFAULT_SETTINGS });
@@ -722,6 +745,14 @@ export function SettingsView({
                   </div>
                 </div>
               </>
+            )}
+
+            {section === 'ai' && (
+              <AiSettingsPanel
+                initialStatus={aiStatus}
+                onStatusChange={onAiStatusChange}
+                onNotify={onNotify}
+              />
             )}
 
             {section === 'users' && (

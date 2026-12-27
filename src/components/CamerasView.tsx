@@ -6,6 +6,7 @@ import {
   Plus,
   Power,
   Search,
+  Settings,
   Trash2,
 } from 'lucide-react';
 import { CameraDevice, NetworkGroup } from '../types/vms';
@@ -15,6 +16,7 @@ interface CamerasViewProps {
   networks: NetworkGroup[];
   onAddCamera: () => void;
   onEditCamera: (camera: CameraDevice) => void;
+  onConfigureCamera: (camera: CameraDevice) => void;
   onDeleteCamera: (cameraId: string) => void;
   onToggleCameraStatus: (cameraId: string) => void;
   onOpenInLive: (cameraId: string) => void;
@@ -23,6 +25,7 @@ interface CamerasViewProps {
 }
 
 const SOURCE_LABELS: Record<CameraDevice['sourceType'], string> = {
+  rtsp: 'RTSP / NVR',
   simulated: 'Ichki simulyatsiya',
   webcam: 'Veb-kamera',
   video: 'Video URL',
@@ -34,6 +37,7 @@ export function CamerasView({
   networks,
   onAddCamera,
   onEditCamera,
+  onConfigureCamera,
   onDeleteCamera,
   onToggleCameraStatus,
   onOpenInLive,
@@ -184,6 +188,28 @@ export function CamerasView({
 
       {/* Cameras Table */}
       <div className="flex-1 overflow-auto px-6 py-4">
+        {filtered.length === 0 ? (
+          <div className="h-64 flex flex-col items-center justify-center border border-dashed border-[#243044] rounded-md text-center px-6 space-y-2">
+            <p className="text-sm font-medium text-[#CBD5E1]">
+              {cameras.length === 0 ? 'Hozircha kameralar qo‘shilmagan' : 'Kameralar topilmadi'}
+            </p>
+            <p className="text-xs text-[#64748B] max-w-md">
+              {cameras.length === 0
+                ? 'Birinchi real RTSP/ONVIF, veb-kamera yoki HTTP oqimni qo‘shing — tarmoq guruhi avtomatik yaratiladi.'
+                : 'Qidiruv matni yoki tarmoq filtrini o‘zgartirib ko‘ring.'}
+            </p>
+            {cameras.length === 0 && (
+              <button
+                type="button"
+                onClick={onAddCamera}
+                className="mt-2 h-8 px-3.5 rounded-md bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Yangi kamera qo‘shish
+              </button>
+            )}
+          </div>
+        ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
@@ -264,10 +290,20 @@ export function CamerasView({
                         </button>
                         <button
                           type="button"
+                          onClick={() => onConfigureCamera(cam)}
+                          className="h-7 px-2 rounded bg-[#162235] hover:bg-[#3B82F6] text-[#93C5FD] hover:text-white text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer"
+                          title="To‘liq kamera va tarmoq sozlamalari"
+                          aria-label="Sozlash"
+                        >
+                          <Settings className="w-3 h-3" />
+                          Sozlash
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => onEditCamera(cam)}
-                          className="p-1.5 rounded bg-[#141B26] hover:bg-[#1F2A3C] text-[#CBD5E1] transition-colors"
-                          title="Tahrirlash"
-                          aria-label="Tahrirlash"
+                          className="p-1.5 rounded bg-[#141B26] hover:bg-[#1F2A3C] text-[#CBD5E1] transition-colors cursor-pointer"
+                          title="Tez tahrirlash"
+                          aria-label="Tez tahrirlash"
                         >
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
@@ -316,6 +352,7 @@ export function CamerasView({
             </tbody>
           </table>
         </div>
+        )}
       </div>
     </div>
   );

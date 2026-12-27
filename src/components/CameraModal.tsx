@@ -7,6 +7,7 @@ import {
   RecordingMode,
   StreamSourceType,
 } from '../types/vms';
+import { api, streamKeyForCamera } from '../utils/api';
 
 interface CameraModalProps {
   open: boolean;
@@ -23,6 +24,7 @@ interface CameraModalProps {
       location: string;
       sourceType: StreamSourceType;
       streamUrl: string;
+      rtspUrl?: string;
       ipAddress: string;
       resolution: string;
       fps: number;
@@ -52,7 +54,8 @@ export function CameraModal({
   const [location, setLocation] = useState('');
   const [sourceType, setSourceType] = useState<StreamSourceType>('simulated');
   const [streamUrl, setStreamUrl] = useState(SCENE_ASSETS[0].url);
-  const [ipAddress, setIpAddress] = useState('10.10.1.99');
+  const [rtspUrl, setRtspUrl] = useState('');
+  const [ipAddress, setIpAddress] = useState('10.143.33.50');
   const [resolution, setResolution] = useState('1920×1080');
   const [fps, setFps] = useState(25);
   const [recordingMode, setRecordingMode] = useState<RecordingMode>('continuous');
@@ -70,12 +73,14 @@ export function CameraModal({
     setCreatingNet(false);
 
     if (editingCamera) {
+      setCreatingNet(false);
       setName(editingCamera.name);
       setCode(editingCamera.code);
       setNetworkId(editingCamera.networkId);
       setLocation(editingCamera.location);
       setSourceType(editingCamera.sourceType);
       setStreamUrl(editingCamera.streamUrl);
+      setRtspUrl(editingCamera.rtspUrl ?? '');
       setIpAddress(editingCamera.ipAddress);
       setResolution(editingCamera.resolution);
       setFps(editingCamera.fps);
@@ -84,13 +89,18 @@ export function CameraModal({
       setAudioEnabled(editingCamera.audioEnabled);
       setPtzSupported(editingCamera.ptzSupported);
     } else {
+      const noNets = networks.length === 0;
+      setCreatingNet(noNets);
+      setNewNetName('');
+      setNewNetSubnet('192.168.1.0/24');
       setName('');
-      setCode(`CAM-0${Math.floor(10 + Math.random() * 89)}`);
+      setCode(`CAM-${Math.floor(10 + Math.random() * 89)}`);
       setNetworkId(networks[0]?.id ?? '');
       setLocation('');
-      setSourceType('simulated');
-      setStreamUrl(SCENE_ASSETS[0].url);
-      setIpAddress(`10.10.${Math.floor(2 + Math.random() * 40)}.${Math.floor(10 + Math.random() * 200)}`);
+      setSourceType('rtsp');
+      setStreamUrl('');
+      setRtspUrl('');
+      setIpAddress('192.168.1.64');
       setResolution('1920×1080');
       setFps(25);
       setRecordingMode(defaultRecordingMode);
@@ -129,12 +139,70 @@ export function CameraModal({
       return;
     }
 
+    if (sourceType === 'rtsp') {
+      const targetUrl = rtspUrl.trim() || streamUrl.trim();
+      if (!targetUrl.toLowerCase().startsWith('rtsp://')) {
+        setTestState('err');
+        setTestMsg('RTSP manzilini rtsp://login:parol@IP:554/... ko‘rinishida kiriting.');
+        return;
+      }
+      try {
+        const parsed = new URL(targetUrl);
+        const host = parsed.hostname;
+        const port = parsed.port ? Number(parsed.port) : 554;
+        const probe = await api.probeTcp(host, port);
+        if (!probe.reachable) {
+          setTestState('err');
+          setTestMsg(
+            `${host}:${port} javob bermayapti (${probe.error || 'timeout'}). Lokal tarmoq yoki marshrutni tekshiring.`
+          );
+          return;
+        }
+        const key = streamKeyForCamera(code.trim() || 'cam', editingCamera?.id || 'cam');
+        const reg = await api.registerStream(key, targetUrl);
+        if (reg.ok) {
+          setTestState('ok');
+          setTestMsg(`Kamera (${probe.latencyMs} ms) va go2rtc oqimi tayyor.`);
+        } else if (reg.gatewayOffline) {
+          setTestState('ok');
+          setTestMsg(
+            `${host}:${port} porti ochiq (${probe.latencyMs} ms). Jonli tasvir uchun go2rtc.exe ni ishga tushiring.`
+          );
+        } else {
+          setTestState('err');
+          setTestMsg(reg.error || 'go2rtc oqimni ro‘yxatga olmadi.');
+        }
+      } catch (err) {
+        setTestState('err');
+        setTestMsg(err instanceof Error ? err.message : 'RTSP tekshiruvida xatolik.');
+      }
+      return;
+    }
+
     if (!streamUrl.trim().startsWith('http')) {
       setTestState('err');
       setTestMsg('To‘liq HTTP/HTTPS oqim manzilini kiriting.');
       return;
     }
-    await new Promise((r) => setTimeout(r, 450));
+    try {
+      const parsed = new URL(streamUrl.trim());
+      if (parsed.hostname.startsWith('10.') || parsed.hostname.startsWith('192.168.') || parsed.hostname.startsWith('172.')) {
+        const port = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
+        const probe = await api.probeTcp(parsed.hostname, port);
+        if (!probe.reachable) {
+          setTestState('err');
+          setTestMsg(`${parsed.hostname}:${port} ga ulanib bo‘lmadi (${probe.error || 'timeout'}).`);
+          return;
+        }
+        setTestState('ok');
+        setTestMsg(`Lokal kamera porti ochiq (${probe.latencyMs} ms). Saqlab ko‘rishingiz mumkin.`);
+        return;
+      }
+    } catch {
+      setTestState('err');
+      setTestMsg('URL formati noto‘g‘ri.');
+      return;
+    }
     setTestState('ok');
     setTestMsg('Manzil formati tekshirildi. Saqlangandan so‘ng jonli oynada ochiladi.');
   };
@@ -144,6 +212,7 @@ export function CameraModal({
     if (!name.trim()) return;
     if (creatingNet && !newNetName.trim()) return;
 
+    const cleanRtsp = rtspUrl.trim() || (sourceType === 'rtsp' ? streamUrl.trim() : '');
     onSave(
       {
         id: editingCamera?.id,
@@ -155,8 +224,11 @@ export function CameraModal({
         streamUrl:
           sourceType === 'webcam'
             ? 'webcam://local'
+            : sourceType === 'rtsp'
+            ? cleanRtsp
             : streamUrl.trim() || SCENE_ASSETS[0].url,
-        ipAddress: ipAddress.trim() || '10.0.0.1',
+        rtspUrl: cleanRtsp || undefined,
+        ipAddress: ipAddress.trim() || '10.143.33.1',
         resolution,
         fps,
         recordingMode,
@@ -167,7 +239,7 @@ export function CameraModal({
       creatingNet
         ? {
             name: newNetName.trim(),
-            subnet: newNetSubnet.trim() || '10.50.0.0/24',
+            subnet: newNetSubnet.trim() || '10.143.33.0/24',
             location: location.trim() || 'Yangi filial',
           }
         : undefined
@@ -202,9 +274,10 @@ export function CameraModal({
           {/* Source Type Switcher */}
           <div>
             <label className="block text-[#94A3B8] mb-1.5 font-medium">Oqim manbasi turi</label>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
               {(
                 [
+                  ['rtsp', 'RTSP / NVR'],
                   ['simulated', 'Ichki demo'],
                   ['webcam', 'Veb-kamera'],
                   ['video', 'Video URL'],
@@ -219,7 +292,11 @@ export function CameraModal({
                     setTestState('idle');
                     if (val === 'simulated') setStreamUrl(SCENE_ASSETS[0].url);
                     else if (val === 'webcam') setStreamUrl('webcam://local');
-                    else setStreamUrl('');
+                    else if (val === 'rtsp') {
+                      if (!rtspUrl.trim()) {
+                        setRtspUrl(`rtsp://admin:PAROL@${ipAddress.trim() || '10.143.33.50'}:554/Streaming/Channels/101`);
+                      }
+                    } else setStreamUrl('');
                   }}
                   className={`py-2 px-2 rounded-md border font-medium transition-colors whitespace-nowrap ${
                     sourceType === val
@@ -260,13 +337,15 @@ export function CameraModal({
           <div>
             <div className="flex items-center justify-between mb-1">
               <label className="text-[#94A3B8] font-medium">Tarmoq guruhi</label>
-              <button
-                type="button"
-                onClick={() => setCreatingNet((v) => !v)}
-                className="text-[11px] text-[#60A5FA] hover:text-[#93C5FD]"
-              >
-                {creatingNet ? 'Mavjud tarmoqni tanlash' : '+ Yangi tarmoq yaratish'}
-              </button>
+              {networks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCreatingNet((v) => !v)}
+                  className="text-[11px] text-[#60A5FA] hover:text-[#93C5FD]"
+                >
+                  {creatingNet ? 'Mavjud tarmoqni tanlash' : '+ Yangi tarmoq yaratish'}
+                </button>
+              )}
             </div>
             {creatingNet ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -316,6 +395,50 @@ export function CameraModal({
                   </option>
                 ))}
               </select>
+            </div>
+          ) : sourceType === 'rtsp' ? (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-[#94A3B8] font-medium">
+                  Haqiqiy RTSP oqim manzili (go2rtc orqali)
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRtspUrl(
+                        `rtsp://admin:PAROL@${ipAddress.trim() || '10.143.33.50'}:554/Streaming/Channels/101`
+                      )
+                    }
+                    className="px-2 py-0.5 rounded bg-[#161E2B] hover:bg-[#1E293B] border border-[#263348] text-[11px] text-[#93C5FD] cursor-pointer"
+                  >
+                    Hikvision shablon
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRtspUrl(
+                        `rtsp://admin:PAROL@${ipAddress.trim() || '10.143.33.50'}:554/cam/realmonitor?channel=1&subtype=0`
+                      )
+                    }
+                    className="px-2 py-0.5 rounded bg-[#161E2B] hover:bg-[#1E293B] border border-[#263348] text-[11px] text-[#93C5FD] cursor-pointer"
+                  >
+                    Dahua shablon
+                  </button>
+                </div>
+              </div>
+              <input
+                type="text"
+                value={rtspUrl}
+                onChange={(e) => setRtspUrl(e.target.value)}
+                placeholder="rtsp://admin:parol@10.143.33.50:554/Streaming/Channels/101"
+                className="w-full px-3 py-2 rounded-md bg-[#141B26] border border-[#222C3C] font-mono text-white focus:outline-none focus:border-[#3B82F6]"
+              />
+              <p className="text-[11px] text-[#7D8CA3] leading-relaxed">
+                Brauzer RTSP ni to‘g‘ridan-to‘g‘ri ocholmaydi — shuning uchun Windows kompyuterda{' '}
+                <span className="font-mono text-[#CBD5E1]">start-with-gateway.bat</span> (go2rtc)
+                ishlab turishi kerak.
+              </p>
             </div>
           ) : sourceType !== 'webcam' ? (
             <div>

@@ -89,17 +89,27 @@ function loadOrCreateSessionSecret() {
 
 function startOptionalGateway() {
   const resourceDir = process.resourcesPath || process.cwd();
+  const exeDir = path.dirname(process.execPath);
+  const portableDir = process.env.PORTABLE_EXECUTABLE_DIR || '';
   const candidates = [
+    portableDir ? path.join(portableDir, 'go2rtc.exe') : '',
+    path.join(exeDir, 'go2rtc.exe'),
     path.join(resourceDir, 'bin', 'go2rtc.exe'),
+    path.join(dataDir, 'go2rtc.exe'),
     path.join(process.cwd(), 'go2rtc.exe'),
-  ];
+  ].filter(Boolean);
   const exePath = candidates.find((p) => fs.existsSync(p));
   if (!exePath) return;
 
   const cfgPath = path.join(dataDir, 'go2rtc.yaml');
   if (!fs.existsSync(cfgPath)) {
-    const defaultCfg = path.join(resourceDir, 'go2rtc.yaml');
-    if (fs.existsSync(defaultCfg)) {
+    const cfgCandidates = [
+      portableDir ? path.join(portableDir, 'go2rtc.yaml') : '',
+      path.join(exeDir, 'go2rtc.yaml'),
+      path.join(resourceDir, 'go2rtc.yaml'),
+    ].filter(Boolean);
+    const defaultCfg = cfgCandidates.find((p) => fs.existsSync(p));
+    if (defaultCfg) {
       fs.copyFileSync(defaultCfg, cfgPath);
     }
   }
@@ -114,17 +124,29 @@ function startOptionalGateway() {
   });
 }
 
-function startBackendServer(port) {
-  const appRoot = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '..');
-  const serverEntry = path.join(appRoot, 'dist-server', 'server.mjs');
-  const distDir = path.join(appRoot, 'dist');
+let serverStderrTail = '';
 
-  if (!fs.existsSync(serverEntry)) {
-    throw new Error(`Server fayli topilmadi: ${serverEntry}. Avval "npm run build" bajaring.`);
+function startBackendServer(port) {
+  const appPath = app.isPackaged ? app.getAppPath() : path.resolve(__dirname, '..');
+  const resourcesRoot = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '..');
+  const entryCandidates = [
+    path.join(appPath, 'dist-server', 'server.mjs'),
+    path.join(resourcesRoot, 'dist-server', 'server.mjs'),
+  ];
+  const serverEntry = entryCandidates.find((p) => fs.existsSync(p));
+  const distDir = path.join(resourcesRoot, 'dist');
+
+  if (!serverEntry) {
+    throw new Error(`Server fayli topilmadi: ${entryCandidates[0]}. Avval "npm run build" bajaring.`);
   }
 
+  const logPath = path.join(dataDir, 'server.log');
+  const logStream = fs.createWriteStream(logPath, { flags: 'a' });
+  logStream.write(`\n--- [${new Date().toISOString()}] Ko'zgu VMS start (port ${port}) ---\n`);
+
+  serverStderrTail = '';
   serverProc = spawn(process.execPath, [serverEntry], {
-    cwd: appRoot,
+    cwd: path.dirname(path.dirname(serverEntry)),
     env: {
       ...process.env,
       ELECTRON_RUN_AS_NODE: '1',
@@ -133,6 +155,7 @@ function startBackendServer(port) {
       KOZGU_BIND_HOST: '127.0.0.1',
       KOZGU_DATA_DIR: dataDir,
       KOZGU_BACKUP_DIR: backupDir,
+      KOZGU_REQUIRE_AUTH: process.env.KOZGU_REQUIRE_AUTH || 'false',
       KOZGU_SESSION_SECRET: loadOrCreateSessionSecret(),
       KOZGU_DIST_DIR: distDir,
     },
@@ -140,8 +163,18 @@ function startBackendServer(port) {
     windowsHide: true,
   });
 
+  serverProc.stdout.on('data', (chunk) => {
+    logStream.write(chunk);
+  });
   serverProc.stderr.on('data', (chunk) => {
-    console.error('[server]', chunk.toString());
+    const text = chunk.toString();
+    logStream.write(text);
+    serverStderrTail = (serverStderrTail + text).slice(-1200);
+    console.error('[server]', text);
+  });
+  serverProc.on('exit', (code) => {
+    logStream.write(`[exit] code=${code}\n`);
+    logStream.end();
   });
 }
 
@@ -166,7 +199,14 @@ function createWindow() {
     if (url.startsWith('http://127.0.0.1:')) {
       return { action: 'allow' };
     }
-    shell.openExternal(url).catch(() => {});
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        shell.openExternal(url).catch(() => {});
+      }
+    } catch {
+      // Ignore malformed URLs
+    }
     return { action: 'deny' };
   });
 
@@ -202,10 +242,9 @@ app.whenReady().then(async () => {
     await waitForServer(serverPort);
     createWindow();
   } catch (err) {
-    dialog.showErrorBox(
-      "Ko'zgu VMS — Ishga tushirish xatosi",
-      err instanceof Error ? err.message : String(err)
-    );
+    const baseMsg = err instanceof Error ? err.message : String(err);
+    const details = serverStderrTail ? `\n\nServer xatosi:\n${serverStderrTail}` : '';
+    dialog.showErrorBox("Ko'zgu VMS — Ishga tushirish xatosi", `${baseMsg}${details}`);
     app.quit();
   }
 });

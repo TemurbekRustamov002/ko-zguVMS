@@ -104,6 +104,11 @@ export function getLocalInterfaces(): LocalNetworkInterface[] {
   });
 }
 
+export function hasPrivateLanInterface(interfaces?: LocalNetworkInterface[]): boolean {
+  const list = interfaces ?? getLocalInterfaces();
+  return list.some((i) => !i.internal && i.isPrivate);
+}
+
 export function probeTcpPort(
   host: string,
   port: number,
@@ -145,6 +150,31 @@ export function parsePrivateCidrHosts(cidr: string): {
   error: string;
 } {
   const trimmed = cidr.trim();
+
+  // Support short range like 10.143.33.1-50 or 10.144.33.10-25
+  const rangeMatch = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.(\d{1,3})\s*-\s*(\d{1,3})$/.exec(trimmed);
+  if (rangeMatch) {
+    const [, prefixIp, startStr, endStr] = rangeMatch;
+    const start = Number(startStr);
+    const end = Number(endStr);
+    const firstIp = `${prefixIp}.${start}`;
+    if (
+      !isPrivateRfc1918Ipv4(firstIp) ||
+      !isValidIpv4(`${prefixIp}.${end}`) ||
+      start < 1 ||
+      end > 254 ||
+      end < start
+    ) {
+      return {
+        ok: false,
+        error: 'Diapazon noto‘g‘ri. Masalan: 10.143.33.1-254 yoki 10.144.33.10-50.',
+      };
+    }
+    const hosts: string[] = [];
+    for (let i = start; i <= end; i++) hosts.push(`${prefixIp}.${i}`);
+    return { ok: true, hosts, subnet: `${prefixIp}.${start}-${end}` };
+  }
+
   const [ipPart, maskPart] = trimmed.split('/');
   if (!ipPart || !isPrivateRfc1918Ipv4(ipPart)) {
     return {
@@ -153,19 +183,31 @@ export function parsePrivateCidrHosts(cidr: string): {
         'Xavfsizlik uchun faqat lokal tarmoq diapazonlari ruxsat etilgan (10.x.x.x, 172.16–31.x.x, 192.168.x.x).',
     };
   }
-  const prefix = maskPart ? Number(maskPart) : 24;
-  if (!Number.isInteger(prefix) || prefix < 24 || prefix > 30) {
+
+  // Single IP check (e.g., 10.144.33.50)
+  if (!maskPart) {
+    return { ok: true, hosts: [ipPart], subnet: `${ipPart}/32` };
+  }
+
+  const prefix = Number(maskPart);
+  if (!Number.isInteger(prefix) || prefix < 22 || prefix > 32) {
     return {
       ok: false,
-      error: 'Bir martalik skanerlash uchun /24 dan /30 gacha niqob kiriting (masalan: 10.143.33.0/24).',
+      error:
+        'Skanerlash uchun /22 dan /32 gacha niqob, bitta IP yoki diapazon kiriting (masalan: 10.143.33.0/24).',
     };
   }
 
-  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+  if (prefix === 32) {
+    return { ok: true, hosts: [ipPart], subnet: `${ipPart}/32` };
+  }
+
+  const mask = (0xffffffff << (32 - prefix)) >>> 0;
   const networkInt = (ipToInt(ipPart) & mask) >>> 0;
-  const hostCount = (1 << (32 - prefix)) - 2;
+  const hostCount = Math.max(1, (1 << (32 - prefix)) - 2);
+  const capped = Math.min(512, hostCount);
   const hosts: string[] = [];
-  for (let i = 1; i <= Math.min(254, hostCount); i++) {
+  for (let i = 1; i <= capped; i++) {
     hosts.push(intToIp((networkInt + i) >>> 0));
   }
 
@@ -214,7 +256,7 @@ export async function scanPrivateSubnet(
     while (queue.length > 0) {
       const ip = queue.shift();
       if (!ip) break;
-      const results = await Promise.all(safePorts.map((p) => probeTcpPort(ip, p, 380)));
+      const results = await Promise.all(safePorts.map((p) => probeTcpPort(ip, p, 750)));
       const open = results.filter((r) => r.reachable);
       if (open.length > 0) {
         const minLat = Math.min(...open.map((o) => o.latencyMs));

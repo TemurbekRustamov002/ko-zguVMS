@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { generateArchiveSegments } from '../data/initialData';
 import {
+  AiStatusResponse,
   CameraDevice,
   NetworkGroup,
   PlaybackJumpTarget,
@@ -38,6 +39,9 @@ interface PlaybackViewProps {
   networks: NetworkGroup[];
   events: SecurityEvent[];
   initialJumpTarget: PlaybackJumpTarget | null;
+  aiStatus?: AiStatusResponse | null;
+  onAiStatusChange?: (status: AiStatusResponse) => void;
+  onOpenAiSettings?: () => void;
   onSnapshot: (dataUrl: string, camera: CameraDevice) => void;
   onBookmark: (
     camera: CameraDevice,
@@ -63,6 +67,9 @@ export function PlaybackView({
   networks,
   events,
   initialJumpTarget,
+  aiStatus,
+  onAiStatusChange,
+  onOpenAiSettings,
   onSnapshot,
   onBookmark,
   onGoToLive,
@@ -293,6 +300,9 @@ export function PlaybackView({
         <FrameSearchPanel
           cameras={cameras}
           networks={networks}
+          aiStatus={aiStatus}
+          onAiStatusChange={onAiStatusChange}
+          onOpenAiSettings={onOpenAiSettings}
           onJumpToArchive={(cameraId, jumpDay, jumpSec) => {
             setArchiveMode('timeline');
             setDayOffset(jumpDay);
@@ -374,6 +384,16 @@ export function PlaybackView({
 
         {/* Playback Video Matrix */}
         <div className="flex-1 p-2 min-w-0 min-h-0">
+          {activeCameras.length === 0 ? (
+            <div className="w-full h-full flex flex-col items-center justify-center border border-dashed border-[#243044] rounded-md text-center px-6">
+              <p className="text-sm font-medium text-[#CBD5E1]">
+                Arxiv uchun tanlangan kameralar yo‘q
+              </p>
+              <p className="text-xs text-[#64748B] mt-1">
+                Kameralar bo‘limidan kamida bitta kamera qo‘shing yoki AI qidiruvga video/rasm yuklang.
+              </p>
+            </div>
+          ) : (
           <div
             className={`grid gap-2 w-full h-full ${
               activeCameras.length <= 1
@@ -411,6 +431,7 @@ export function PlaybackView({
               );
             })}
           </div>
+          )}
         </div>
       </div>
 

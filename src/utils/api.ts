@@ -1,7 +1,18 @@
 import type {
+  AiKeyInfo,
+  AiModelId,
+  AiStatusResponse,
+  AiThinkingLevel,
   AuthUser,
   BackupFileInfo,
+  BulkProbeResultItem,
+  BulkProbeTarget,
   CameraDevice,
+  DeviceActionResponse,
+  DeviceInfoResponse,
+  DeviceNetworkConfig,
+  DeviceNetworkReadResponse,
+  DeviceTargetPayload,
   DiscoveredLanHost,
   LocalNetworkInterface,
   NetworkGroup,
@@ -173,7 +184,10 @@ export const api = {
     return parseJson(res);
   },
 
-  async getNetworkInterfaces(): Promise<{ interfaces: LocalNetworkInterface[] }> {
+  async getNetworkInterfaces(): Promise<{
+    interfaces: LocalNetworkInterface[];
+    hasPrivateLan?: boolean;
+  }> {
     const res = await apiFetch('/api/network/interfaces');
     return parseJson(res);
   },
@@ -246,6 +260,33 @@ export const api = {
     URL.revokeObjectURL(url);
   },
 
+  async registerStream(
+    streamKey: string,
+    rtspUrl: string
+  ): Promise<{
+    ok: boolean;
+    gatewayOffline?: boolean;
+    streamKey: string;
+    error?: string;
+  }> {
+    const res = await apiFetch('/api/streams/register', {
+      method: 'POST',
+      body: JSON.stringify({ streamKey, rtspUrl }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      gatewayOffline?: boolean;
+      streamKey?: string;
+      error?: string;
+    };
+    return {
+      ok: Boolean(res.ok && data.ok),
+      gatewayOffline: Boolean(data.gatewayOffline),
+      streamKey: data.streamKey || streamKey,
+      error: data.error,
+    };
+  },
+
   async testNvr(
     host: string,
     port: number,
@@ -264,7 +305,193 @@ export const api = {
     });
     return parseJson(res);
   },
+
+  async syncStreamConfig(cameras: CameraDevice[]): Promise<{
+    ok: boolean;
+    path?: string;
+    cameraCount?: number;
+  }> {
+    const res = await apiFetch('/api/streams/sync-config', {
+      method: 'POST',
+      body: JSON.stringify({ cameras }),
+    });
+    return parseJson(res);
+  },
+
+  async getAiStatus(): Promise<AiStatusResponse> {
+    const res = await apiFetch('/api/ai/status');
+    return parseJson(res);
+  },
+
+  async updateAiSettings(patch: {
+    model?: AiModelId;
+    thinkingLevel?: AiThinkingLevel;
+    dailyLimit?: number;
+    minuteLimit?: number;
+    maxFramesPerSearch?: number;
+    autoFailover?: boolean;
+  }): Promise<AiStatusResponse> {
+    const res = await apiFetch('/api/ai/settings', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+    return parseJson(res);
+  },
+
+  async addAiKey(payload: {
+    label: string;
+    apiKey: string;
+  }): Promise<{ ok: true; key: AiKeyInfo; status: AiStatusResponse }> {
+    const res = await apiFetch('/api/ai/keys', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return parseJson(res);
+  },
+
+  async patchAiKey(
+    id: string,
+    patch: {
+      label?: string;
+      enabled?: boolean;
+      resetStatus?: boolean;
+      move?: 'up' | 'down';
+    }
+  ): Promise<AiStatusResponse> {
+    const res = await apiFetch(`/api/ai/keys/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return parseJson(res);
+  },
+
+  async deleteAiKey(id: string): Promise<AiStatusResponse> {
+    const res = await apiFetch(`/api/ai/keys/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    return parseJson(res);
+  },
+
+  async testAiConnection(keyId?: string): Promise<{
+    ok: boolean;
+    reply?: string;
+    model?: AiModelId;
+    keyLabel?: string;
+    latencyMs?: number;
+    error?: string;
+    status: AiStatusResponse;
+  }> {
+    const res = await apiFetch('/api/ai/test', {
+      method: 'POST',
+      body: JSON.stringify(keyId ? { keyId } : {}),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      reply?: string;
+      model?: AiModelId;
+      keyLabel?: string;
+      latencyMs?: number;
+      error?: string;
+      status?: AiStatusResponse;
+    };
+    if (!data.status) {
+      throw new Error(data.error || `Server xatosi (${res.status})`);
+    }
+    return {
+      ok: Boolean(res.ok && data.ok),
+      reply: data.reply,
+      model: data.model,
+      keyLabel: data.keyLabel,
+      latencyMs: data.latencyMs,
+      error: data.error,
+      status: data.status,
+    };
+  },
+
+  async bulkProbe(targets: BulkProbeTarget[]): Promise<{
+    ok: boolean;
+    results: BulkProbeResultItem[];
+    onlineCount: number;
+    totalCount: number;
+  }> {
+    const res = await apiFetch('/api/network/bulk-probe', {
+      method: 'POST',
+      body: JSON.stringify({ targets }),
+    });
+    return parseJson(res);
+  },
+
+  async readDeviceInfo(target: DeviceTargetPayload): Promise<DeviceInfoResponse> {
+    const res = await apiFetch('/api/device/info', {
+      method: 'POST',
+      body: JSON.stringify(target),
+    });
+    const data = (await res.json().catch(() => ({}))) as DeviceInfoResponse;
+    if (typeof data.ok !== 'boolean') {
+      throw new Error(data.error || `Server xatosi (${res.status})`);
+    }
+    return data;
+  },
+
+  async readDeviceNetwork(target: DeviceTargetPayload): Promise<DeviceNetworkReadResponse> {
+    const res = await apiFetch('/api/device/network/read', {
+      method: 'POST',
+      body: JSON.stringify(target),
+    });
+    const data = (await res.json().catch(() => ({}))) as DeviceNetworkReadResponse;
+    if (typeof data.ok !== 'boolean') {
+      throw new Error(data.error || `Server xatosi (${res.status})`);
+    }
+    return data;
+  },
+
+  async applyDeviceNetwork(
+    target: DeviceTargetPayload,
+    config: DeviceNetworkConfig
+  ): Promise<DeviceActionResponse> {
+    const res = await apiFetch('/api/device/network/apply', {
+      method: 'POST',
+      body: JSON.stringify({ ...target, config }),
+    });
+    const data = (await res.json().catch(() => ({}))) as DeviceActionResponse;
+    if (typeof data.ok !== 'boolean') {
+      throw new Error(data.error || `Server xatosi (${res.status})`);
+    }
+    return data;
+  },
+
+  async syncDeviceTime(
+    target: DeviceTargetPayload,
+    options: { ntpServer?: string; timezone?: string }
+  ): Promise<DeviceActionResponse> {
+    const res = await apiFetch('/api/device/time/sync', {
+      method: 'POST',
+      body: JSON.stringify({ ...target, ...options }),
+    });
+    const data = (await res.json().catch(() => ({}))) as DeviceActionResponse;
+    if (typeof data.ok !== 'boolean') {
+      throw new Error(data.error || `Server xatosi (${res.status})`);
+    }
+    return data;
+  },
+
+  async rebootDevice(target: DeviceTargetPayload): Promise<DeviceActionResponse> {
+    const res = await apiFetch('/api/device/reboot', {
+      method: 'POST',
+      body: JSON.stringify(target),
+    });
+    const data = (await res.json().catch(() => ({}))) as DeviceActionResponse;
+    if (typeof data.ok !== 'boolean') {
+      throw new Error(data.error || `Server xatosi (${res.status})`);
+    }
+    return data;
+  },
 };
+
+export function streamKeyForCamera(code: string, id: string): string {
+  const base = (code || id || 'cam').toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+  return (base || 'cam').slice(0, 64);
+}
 
 export interface KozguDesktopBridge {
   isDesktop: boolean;

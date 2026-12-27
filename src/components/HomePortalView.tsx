@@ -10,8 +10,10 @@ import {
   Network,
   Plus,
   Settings,
+  Sparkles,
 } from 'lucide-react';
 import {
+  AiStatusResponse,
   AppTab,
   CameraDevice,
   NetworkGroup,
@@ -24,7 +26,9 @@ interface HomePortalViewProps {
   networks: NetworkGroup[];
   events: SecurityEvent[];
   settings: SystemSettings;
+  aiStatus?: AiStatusResponse | null;
   onNavigate: (tab: AppTab) => void;
+  onOpenAiSettings?: () => void;
   onOpenExcelReport: () => void;
   onAddCamera: () => void;
   onPingAllNetworks: () => void;
@@ -48,7 +52,9 @@ export function HomePortalView({
   networks,
   events,
   settings,
+  aiStatus,
   onNavigate,
+  onOpenAiSettings,
   onOpenExcelReport,
   onAddCamera,
   onPingAllNetworks,
@@ -206,10 +212,38 @@ export function HomePortalView({
             </div>
           </div>
           <div>
-            <div className="text-xs text-[#7D8CA3]">Arxiv belgilari</div>
-            <div className="text-2xl font-semibold font-mono tabular-nums text-white mt-1">
-              {bookmarkCount}
-            </div>
+            <div className="text-xs text-[#7D8CA3]">AI holati</div>
+            <button
+              type="button"
+              onClick={() => onOpenAiSettings?.()}
+              className="mt-1 text-left group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] rounded"
+            >
+              <div
+                className={`text-lg font-semibold leading-tight group-hover:underline underline-offset-2 ${
+                  aiStatus?.overallStatus === 'ready'
+                    ? 'text-[#4ADE80]'
+                    : aiStatus?.overallStatus === 'rate_limited'
+                    ? 'text-[#FCD34D]'
+                    : 'text-[#FCA5A5]'
+                }`}
+              >
+                {aiStatus
+                  ? aiStatus.overallStatus === 'ready'
+                    ? 'Tayyor'
+                    : aiStatus.overallStatus === 'rate_limited'
+                    ? 'Limitda'
+                    : aiStatus.overallStatus === 'no_key'
+                    ? 'Kalit yo‘q'
+                    : 'Xatolik'
+                  : 'Yuklanmoqda'}
+              </div>
+              {aiStatus && (
+                <div className="text-[11px] font-mono tabular-nums text-[#64748B] mt-0.5">
+                  {aiStatus.usage.dailyUsed}/{aiStatus.limits.dailyLimit} bugun ·{' '}
+                  {aiStatus.keys.filter((k) => k.enabled).length} kalit
+                </div>
+              )}
+            </button>
           </div>
         </div>
 
@@ -300,6 +334,16 @@ export function HomePortalView({
               <FileSpreadsheet className="w-4 h-4" />
               Excel hisobot yuklash
             </button>
+            {onOpenAiSettings && (
+              <button
+                type="button"
+                onClick={onOpenAiSettings}
+                className="h-9 px-4 rounded-md bg-[#141B26] hover:bg-[#1E293B] text-[#E6ECF5] border border-[#243044] text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4 text-[#60A5FA]" />
+                AI boshqaruvi
+              </button>
+            )}
             <button
               type="button"
               onClick={onPingAllNetworks}

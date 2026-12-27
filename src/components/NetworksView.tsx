@@ -55,6 +55,7 @@ interface NetworksViewProps {
   onPingNetwork: (networkId: string) => void;
   onAddNetwork: () => void;
   onEditNetwork: (network: NetworkGroup) => void;
+  onConfigureNetwork: (network: NetworkGroup) => void;
   onRequestLogin: (network: NetworkGroup, openCamerasAfter?: boolean) => void;
   onLockNetwork: (networkId: string) => void;
   onOpenNetworkCameras: (networkId: string) => void;
@@ -120,6 +121,7 @@ export function NetworksView({
   onPingNetwork,
   onAddNetwork,
   onEditNetwork,
+  onConfigureNetwork,
   onRequestLogin,
   onLockNetwork,
   onOpenNetworkCameras,
@@ -419,8 +421,8 @@ export function NetworksView({
           <p className="text-[11px] text-[#8FA1BA] leading-relaxed">
             Brauzer xavfsizlik cheklovi sababli veb-sayt kompyuteringizdagi alohida Wi-Fi nomlari (SSID),
             Ethernet adapterlari yoki mahalliy <span className="font-mono text-[#CBD5E1]">192.168.x.x</span>{' '}
-            tarmoqlarni avtomatik o‘qiy olmaydi. Pastdagi jadvalda ko‘rsatilgan yozuvlar namunaviy (demo)
-            tarmoqlar bo‘lib, o‘zingizning manzillaringizni «Tarmoq qo‘shish» orqali kiritishingiz mumkin.
+            tarmoqlarni avtomatik o‘qiy olmaydi. O‘zingizning tarmoqlaringizni «Tarmoq qo‘shish» yoki
+            pastdagi real LAN skaner paneli orqali ulang.
           </p>
 
           {showLocalGuide && (
@@ -493,13 +495,17 @@ export function NetworksView({
       {/* Networks List / Table */}
       <div className="px-6 py-4 min-w-0">
         <p className="text-[11px] font-medium text-[#7D8CA3] mb-2">
-          Tarmoqlar ro‘yxati (namunaviy va qo‘lda qo‘shilgan yozuvlar)
+          Tarmoqlar ro‘yxati
         </p>
         {filtered.length === 0 ? (
-          <div className="h-56 flex flex-col items-center justify-center border border-dashed border-[#243044] rounded-md text-center px-6">
-            <p className="text-sm font-medium text-[#CBD5E1]">Tarmoqlar topilmadi</p>
-            <p className="text-xs text-[#64748B] mt-1">
-              Qidiruv filtrini o‘zgartiring yoki «Tarmoqlarni skanerlash» tugmasini bosing.
+          <div className="h-56 flex flex-col items-center justify-center border border-dashed border-[#243044] rounded-md text-center px-6 space-y-2">
+            <p className="text-sm font-medium text-[#CBD5E1]">
+              {networks.length === 0 ? 'Hozircha tarmoqlar qo‘shilmagan' : 'Tarmoqlar topilmadi'}
+            </p>
+            <p className="text-xs text-[#64748B] max-w-md">
+              {networks.length === 0
+                ? '«Tarmoq qo‘shish» tugmasi orqali o‘z LAN/NVR tarmog‘ingizni kiriting yoki yuqoridagi skaner bilan qurilmalarni toping.'
+                : 'Qidiruv filtrini o‘zgartiring yoki yangi tarmoq qo‘shing.'}
             </p>
           </div>
         ) : (
@@ -684,12 +690,13 @@ export function NetworksView({
 
                           <button
                             type="button"
-                            onClick={() => onEditNetwork(net)}
-                            className="p-1.5 rounded-md bg-[#141B26] hover:bg-[#1F2A3C] text-[#CBD5E1] transition-colors"
-                            title="Tarmoq sozlamalari"
+                            onClick={() => onConfigureNetwork(net)}
+                            className="h-7 px-2 rounded-md bg-[#162235] hover:bg-[#3B82F6] text-[#93C5FD] hover:text-white text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer"
+                            title="Tarmoq sozlamalari va ommaviy IP tekshiruv"
                             aria-label="Sozlamalar"
                           >
                             <Settings className="w-3.5 h-3.5" />
+                            Sozlash
                           </button>
                         </div>
                       </td>

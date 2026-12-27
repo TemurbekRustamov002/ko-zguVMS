@@ -5,12 +5,11 @@ directories:
   output: release
 files:
   - electron/**/*
+  - dist-server/**/*
   - package.json
 extraResources:
   - from: dist
     to: dist
-  - from: dist-server
-    to: dist-server
   - from: go2rtc.yaml
     to: go2rtc.yaml
   - from: mediamtx.yml

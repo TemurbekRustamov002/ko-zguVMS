@@ -10,9 +10,33 @@ export interface CameraStreamSpec {
   rtspUrl?: string;
 }
 
-function safeStreamKey(code: string, id: string): string {
+export function safeStreamKey(code: string, id: string): string {
   const base = (code || id || 'cam').toLowerCase().replace(/[^a-z0-9_-]/g, '_');
-  return base || 'cam';
+  return (base || 'cam').slice(0, 64);
+}
+
+export function isAllowedRtspUrl(rawUrl: string): { ok: true; url: string; host: string; port: number } | { ok: false; error: string } {
+  const trimmed = rawUrl.trim();
+  if (!trimmed.toLowerCase().startsWith('rtsp://') && !trimmed.toLowerCase().startsWith('rtsps://')) {
+    return { ok: false, error: 'RTSP manzili rtsp:// yoki rtsps:// bilan boshlanishi kerak.' };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname;
+    if (!isPrivateRfc1918Ipv4(host)) {
+      return {
+        ok: false,
+        error: 'Xavfsizlik uchun faqat lokal tarmoq RTSP IP manzillari (10.x, 172.16–31.x, 192.168.x) ruxsat etilgan.',
+      };
+    }
+    const port = parsed.port ? Number(parsed.port) : 554;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return { ok: false, error: 'RTSP port noto‘g‘ri.' };
+    }
+    return { ok: true, url: trimmed, host, port };
+  } catch {
+    return { ok: false, error: 'RTSP URL formati noto‘g‘ri.' };
+  }
 }
 
 function resolveRtspSource(cam: CameraStreamSpec): string {
@@ -156,6 +180,59 @@ export async function checkGatewayStatus(gatewayUrl: string): Promise<{
       latencyMs: Date.now() - started,
       error:
         'go2rtc yoki MediaMTX shlyuzi ishlamayapti. Windows kompyuteringizda start-with-gateway.bat ni ishga tushiring.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function registerStreamWithGateway(
+  gatewayUrl: string,
+  streamKey: string,
+  rtspUrl: string
+): Promise<{
+  ok: boolean;
+  gatewayOffline?: boolean;
+  streamKey: string;
+  error?: string;
+}> {
+  if (!isAllowedGatewayUrl(gatewayUrl)) {
+    return {
+      ok: false,
+      streamKey,
+      error: 'Shlyuz manzili faqat localhost yoki lokal tarmoq (RFC1918) bo‘lishi kerak.',
+    };
+  }
+  const rtspCheck = isAllowedRtspUrl(rtspUrl);
+  if (!rtspCheck.ok) {
+    return { ok: false, streamKey, error: rtspCheck.error };
+  }
+
+  const key = safeStreamKey(streamKey, streamKey);
+  const base = gatewayUrl.replace(/\/+$/, '');
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 3000);
+
+  try {
+    const target = `${base}/api/streams?name=${encodeURIComponent(key)}&src=${encodeURIComponent(
+      rtspCheck.url
+    )}`;
+    const res = await fetch(target, { method: 'PUT', signal: ctrl.signal });
+    if (!res.ok) {
+      return {
+        ok: false,
+        streamKey: key,
+        error: `Shlyuz oqimni ro‘yxatga olmadi (HTTP ${res.status}).`,
+      };
+    }
+    return { ok: true, streamKey: key };
+  } catch {
+    return {
+      ok: false,
+      gatewayOffline: true,
+      streamKey: key,
+      error:
+        'go2rtc shlyuzi ishlamayapti (http://127.0.0.1:1984). Kompyuterda start-with-gateway.bat ni ishga tushiring.',
     };
   } finally {
     clearTimeout(timer);
